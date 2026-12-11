@@ -8,7 +8,18 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Columns2, History, Link2, Moon, Redo2, Sun, Undo2, Unlink2 } from 'lucide-react';
+import {
+  Columns2,
+  History,
+  Link2,
+  Maximize,
+  Minimize,
+  Moon,
+  Redo2,
+  Sun,
+  Undo2,
+  Unlink2,
+} from 'lucide-react';
 import { ConverterPanel, type PasteButtonState } from './components/ConverterPanel';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -248,6 +259,8 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<SavedDraft[]>(() => readInitialSavedDrafts());
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [lastEditSource, setLastEditSource] = useState<PaneId>('unicode');
   const [legacySegmentsCache, setLegacySegmentsCache] = useState<{
     text: string;
@@ -518,6 +531,11 @@ export default function App() {
           setExpandedPane(null);
           return;
         }
+        if (isPseudoFullscreen) {
+          event.preventDefault();
+          setIsPseudoFullscreen(false);
+          return;
+        }
       }
       if (!(event.ctrlKey || event.metaKey)) {
         return;
@@ -538,11 +556,31 @@ export default function App() {
     handleRedo,
     handleUndo,
     isHistoryOpen,
+    isPseudoFullscreen,
     legacyText,
     redoAvailable,
     unicodeText,
     undoAvailable,
   ]);
+
+  // Sync native browser fullscreen state (including Esc / F11 exits)
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const webkitDoc = document as Document & { webkitFullscreenElement?: Element | null };
+      const active = Boolean(document.fullscreenElement ?? webkitDoc.webkitFullscreenElement);
+      setIsNativeFullscreen(active);
+      if (active) {
+        setIsPseudoFullscreen(false);
+      }
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
 
   // Synchronized scroll handler between the two textareas
   const handlePaneScroll = useCallback(
@@ -1087,6 +1125,53 @@ export default function App() {
     setPrefs((prev) => ({ ...prev, splitPercent: DEFAULT_SPLIT_PERCENT }));
   };
 
+  const handleToggleFullscreen = useCallback(async () => {
+    const webkitDoc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    const nativeActive = Boolean(document.fullscreenElement ?? webkitDoc.webkitFullscreenElement);
+
+    if (nativeActive) {
+      setIsPseudoFullscreen(false);
+      try {
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        } else if (typeof webkitDoc.webkitExitFullscreen === 'function') {
+          await webkitDoc.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore browser exit errors
+      }
+      return;
+    }
+
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      return;
+    }
+
+    try {
+      if (typeof rootEl.requestFullscreen === 'function') {
+        await rootEl.requestFullscreen();
+        return;
+      }
+      if (typeof rootEl.webkitRequestFullscreen === 'function') {
+        await rootEl.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Blocked by iframe/browser policy — fall back to edge-to-edge fullscreen layout
+    }
+    setIsPseudoFullscreen(true);
+  }, [isPseudoFullscreen]);
+
+  const isFullscreen = isNativeFullscreen || isPseudoFullscreen;
+
   const legacyFontSizeClass = LEGACY_FONT_SIZE_CLASSES[prefs.fontStep] ?? 'text-[20px] leading-[1.7]';
   const unicodeFontSizeClass =
     UNICODE_FONT_SIZE_CLASSES[prefs.fontStep] ?? 'text-[13.5px] leading-[2.45]';
@@ -1226,19 +1311,40 @@ export default function App() {
               )}
             </button>
 
+            <button
+              type="button"
+              onClick={() => void handleToggleFullscreen()}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              aria-pressed={isFullscreen}
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              className={isFullscreen ? activeSyncButtonClass : headerIconButtonClass}
+            >
+              {isFullscreen ? (
+                <Minimize size={15} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Maximize size={15} strokeWidth={2} aria-hidden="true" />
+              )}
+            </button>
+
             <PWAInstallButton className={headerIconButtonClass} theme={activeTheme} />
           </div>
         </div>
       </header>
 
       {/* Full-Viewport Resizable Converter Workbench */}
-      <main className="flex-1 flex flex-col w-full min-h-0 p-3 sm:p-4 lg:p-5">
+      <main
+        className={`flex-1 flex flex-col w-full min-h-0 ${
+          isPseudoFullscreen ? 'p-0' : 'p-3 sm:p-4 lg:p-5'
+        }`}
+      >
         <form
           ref={formRef}
           name="form1"
           id="converterForm"
           onSubmit={(event) => event.preventDefault()}
-          className={`flex-1 min-h-0 w-full rounded-xl overflow-hidden flex flex-col lg:flex-row ${activeTheme.cardFrame}`}
+          className={`flex-1 min-h-0 w-full overflow-hidden flex flex-col lg:flex-row ${
+            isPseudoFullscreen ? 'rounded-none' : 'rounded-xl'
+          } ${activeTheme.cardFrame}`}
         >
           {showLegacy && (
             <ConverterPanel
