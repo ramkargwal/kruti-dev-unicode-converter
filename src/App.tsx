@@ -104,7 +104,7 @@ function readInitialPrefs(): UserPrefs {
     theme: 'light',
     colorTheme: DEFAULT_COLOR_THEME,
     fontStep: 0,
-    syncScroll: true,
+    syncScroll: false,
     splitPercent: DEFAULT_SPLIT_PERCENT,
   };
   try {
@@ -112,12 +112,17 @@ function readInitialPrefs(): UserPrefs {
     if (!raw) {
       return defaults;
     }
-    const parsed = JSON.parse(raw) as Partial<Record<keyof UserPrefs, unknown>>;
+    const parsed = JSON.parse(raw) as Partial<
+      Record<keyof UserPrefs | 'syncScrollV2', unknown>
+    >;
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       colorTheme: isColorThemeId(parsed.colorTheme) ? parsed.colorTheme : DEFAULT_COLOR_THEME,
       fontStep: typeof parsed.fontStep === 'number' ? clampFontStep(parsed.fontStep) : 0,
-      syncScroll: typeof parsed.syncScroll === 'boolean' ? parsed.syncScroll : true,
+      syncScroll:
+        parsed.syncScrollV2 === true && typeof parsed.syncScroll === 'boolean'
+          ? parsed.syncScroll
+          : false,
       splitPercent:
         typeof parsed.splitPercent === 'number'
           ? clampSplitPercent(parsed.splitPercent)
@@ -261,7 +266,10 @@ export default function App() {
       return;
     }
     try {
-      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+      window.localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({ ...prefs, syncScrollV2: true }),
+      );
     } catch {
       // Storage unavailable
     }
