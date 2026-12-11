@@ -1,4 +1,4 @@
-import { memo, useRef, type ChangeEvent, type RefObject } from 'react';
+import { memo, useRef, useState, type ChangeEvent, type RefObject } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -9,6 +9,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { LegacySegment } from '../utils/converter';
 import type { PanelPalette } from '../utils/themes';
 
 export type PasteButtonState = 'idle' | 'pasted' | 'empty' | 'blocked';
@@ -21,6 +22,10 @@ interface ConverterPanelProps {
   textareaId: string;
   textareaName: string;
   textareaFontClass: string;
+  englishFontClass?: string;
+  englishTextareaFontClass?: string;
+  displaySegments?: readonly LegacySegment[] | null;
+  mixedViewRef?: RefObject<HTMLDivElement | null>;
   containerClassName?: string;
   value: string;
   copied: boolean;
@@ -47,6 +52,10 @@ export const ConverterPanel = memo(function ConverterPanel({
   textareaId,
   textareaName,
   textareaFontClass,
+  englishFontClass,
+  englishTextareaFontClass,
+  displaySegments = null,
+  mixedViewRef,
   containerClassName = '',
   value,
   copied,
@@ -65,7 +74,15 @@ export const ConverterPanel = memo(function ConverterPanel({
   onScroll,
 }: ConverterPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isTextareaFocused, setIsTextareaFocused] = useState(false);
   const isEmpty = value.length === 0;
+
+  const hasEnglishSegments = Boolean(displaySegments?.some((seg) => seg.kind === 'english'));
+  const hasKrutiSegments = Boolean(displaySegments?.some((seg) => seg.kind === 'kruti'));
+  const isPureEnglish = hasEnglishSegments && !hasKrutiSegments;
+  const showMixedOverlay = hasEnglishSegments && hasKrutiSegments && !isTextareaFocused;
+  const activeTextareaFontClass =
+    isPureEnglish && englishTextareaFontClass ? englishTextareaFontClass : textareaFontClass;
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -241,9 +258,44 @@ export const ConverterPanel = memo(function ConverterPanel({
           onChange={(event) => onChange(event.target.value)}
           onPaste={onNativePaste}
           onScroll={onScroll}
+          onFocus={() => setIsTextareaFocused(true)}
+          onBlur={() => setIsTextareaFocused(false)}
           spellCheck={false}
-          className={`${textareaFontClass} text-justify flex-1 block w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-0 px-4 sm:px-6 py-4 sm:py-5 bg-transparent text-[#0F172A] dark:text-[#F1F5F9] resize-none border-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.textareaRing} overflow-y-auto`}
+          className={`${activeTextareaFontClass} text-justify flex-1 block w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-0 px-4 sm:px-6 py-4 sm:py-5 bg-transparent text-[#0F172A] dark:text-[#F1F5F9] resize-none border-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.textareaRing} overflow-y-auto ${
+            showMixedOverlay ? 'opacity-0' : ''
+          }`}
         />
+
+        {showMixedOverlay && displaySegments && (
+          <div
+            ref={mixedViewRef}
+            onScroll={() => {
+              if (mixedViewRef?.current && textareaRef.current) {
+                textareaRef.current.scrollTop = mixedViewRef.current.scrollTop;
+              }
+              onScroll();
+            }}
+            onMouseUp={() => {
+              const selected = window.getSelection()?.toString();
+              if (!selected && textareaRef.current) {
+                if (mixedViewRef?.current) {
+                  textareaRef.current.scrollTop = mixedViewRef.current.scrollTop;
+                }
+                textareaRef.current.focus();
+              }
+            }}
+            className={`${textareaFontClass} text-justify absolute inset-0 px-4 sm:px-6 py-4 sm:py-5 text-[#0F172A] dark:text-[#F1F5F9] overflow-y-auto whitespace-pre-wrap break-words cursor-text`}
+          >
+            {displaySegments.map((segment, index) => (
+              <span
+                key={index}
+                className={segment.kind === 'english' ? englishFontClass : undefined}
+              >
+                {segment.text}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

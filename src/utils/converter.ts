@@ -430,10 +430,155 @@ function convertUnicodeChunkToKruti(chunk: string): string {
   return text;
 }
 
+export interface LegacySegment {
+  readonly kind: 'kruti' | 'english';
+  readonly text: string;
+}
+
+export interface UnicodeToKrutiResult {
+  readonly text: string;
+  readonly segments: readonly LegacySegment[];
+}
+
+const HAS_LATIN_LETTER = /[A-Za-z]/;
+const HAS_DEVANAGARI = /[\u0900-\u097F]/;
+const MIXED_TOKEN_REGEX = /([\u0900-\u097F\u200c\u200d]+|[A-Za-z]+)/g;
+
+interface RawSegment {
+  kind: 'kruti' | 'english';
+  text: string;
+}
+
+function appendSegment(segments: RawSegment[], kind: 'kruti' | 'english', text: string): void {
+  if (!text) {
+    return;
+  }
+  const prev = segments[segments.length - 1];
+  if (prev && prev.kind === kind) {
+    prev.text += text;
+  } else {
+    segments.push({ kind, text });
+  }
+}
+
+function splitMixedUnicodeInput(input: string): RawSegment[] {
+  const tokens: Array<{ kind: 'devanagari' | 'english' | 'neutral'; text: string }> = [];
+  let lastIndex = 0;
+  MIXED_TOKEN_REGEX.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = MIXED_TOKEN_REGEX.exec(input)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ kind: 'neutral', text: input.slice(lastIndex, match.index) });
+    }
+    const matchedText = match[0];
+    tokens.push({
+      kind: HAS_LATIN_LETTER.test(matchedText) ? 'english' : 'devanagari',
+      text: matchedText,
+    });
+    lastIndex = match.index + matchedText.length;
+  }
+  if (lastIndex < input.length) {
+    tokens.push({ kind: 'neutral', text: input.slice(lastIndex) });
+  }
+
+  const segments: RawSegment[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.kind === 'devanagari') {
+      appendSegment(segments, 'kruti', token.text);
+      continue;
+    }
+    if (token.kind === 'english') {
+      appendSegment(segments, 'english', token.text);
+      continue;
+    }
+
+    // Neutral token (whitespace, punctuation, digits)
+    const prevKind = i > 0 ? tokens[i - 1].kind : null;
+    const nextKind = i + 1 < tokens.length ? tokens[i + 1].kind : null;
+
+    if (prevKind === 'english' && nextKind === 'english') {
+      appendSegment(segments, 'english', token.text);
+    } else if (prevKind === 'devanagari' && nextKind === 'devanagari') {
+      appendSegment(segments, 'kruti', token.text);
+    } else if (prevKind === null) {
+      appendSegment(segments, nextKind === 'english' ? 'english' : 'kruti', token.text);
+    } else if (nextKind === null) {
+      appendSegment(segments, prevKind === 'english' ? 'english' : 'kruti', token.text);
+    } else if (prevKind === 'devanagari' && nextKind === 'english') {
+      // Split at last whitespace: leading punctuation + whitespace stays with Devanagari,
+      // trailing punctuation glued to the English token (e.g. "(", '"') stays with English.
+      const wsMatch = /^([\s\S]*\s)(\S*)$/.exec(token.text);
+      if (wsMatch) {
+        appendSegment(segments, 'kruti', wsMatch[1]);
+        appendSegment(segments, 'english', wsMatch[2]);
+      } else {
+        appendSegment(segments, 'english', token.text);
+      }
+    } else {
+      // prevKind === 'english' && nextKind === 'devanagari'
+      // Split at first whitespace: punctuation glued to the end of English (e.g. ")", ".", ",")
+      // stays with English; whitespace + punctuation before Devanagari stays with Devanagari.
+      const wsMatch = /^(\S*)(\s[\s\S]*)$/.exec(token.text);
+      if (wsMatch) {
+        appendSegment(segments, 'english', wsMatch[1]);
+        appendSegment(segments, 'kruti', wsMatch[2]);
+      } else {
+        appendSegment(segments, 'english', token.text);
+      }
+    }
+  }
+
+  return segments;
+}
+
 export function krutiDevToUnicode(input: string): string {
   return processInChunks(input, convertKrutiChunkToUnicode);
 }
 
+export function unicodeToKrutiDevDetailed(input: string): UnicodeToKrutiResult {
+  if (input === '') {
+    return { text: '', segments: [] };
+  }
+
+  // Fast path 1: No English letters -> convert entire text as Kruti Dev 010
+  if (!HAS_LATIN_LETTER.test(input)) {
+    const converted = processInChunks(input, convertUnicodeChunkToKruti);
+    return {
+      text: converted,
+      segments: [{ kind: 'kruti', text: converted }],
+    };
+  }
+
+  // Fast path 2: Contains English letters and no Devanagari -> pass through verbatim
+  if (!HAS_DEVANAGARI.test(input)) {
+    return {
+      text: input,
+      segments: [{ kind: 'english', text: input }],
+    };
+  }
+
+  // Mixed Devanagari + English -> convert only Devanagari segments, keep English verbatim
+  const rawSegments = splitMixedUnicodeInput(input);
+  const convertedSegments: LegacySegment[] = [];
+  let combined = '';
+
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i];
+    const segText =
+      seg.kind === 'kruti' ? processInChunks(seg.text, convertUnicodeChunkToKruti) : seg.text;
+    convertedSegments.push({ kind: seg.kind, text: segText });
+    combined += segText;
+  }
+
+  return {
+    text: combined,
+    segments: convertedSegments,
+  };
+}
+
 export function unicodeToKrutiDev(input: string): string {
-  return processInChunks(input, convertUnicodeChunkToKruti);
+  return unicodeToKrutiDevDetailed(input).text;
 }

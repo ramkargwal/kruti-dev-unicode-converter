@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { krutiDevToUnicode, unicodeToKrutiDev } from './converter';
+import {
+  krutiDevToUnicode,
+  unicodeToKrutiDev,
+  unicodeToKrutiDevDetailed,
+} from './converter';
 
 /**
  * Loads the original untouched conversion functions from the attached HTML
@@ -161,4 +165,42 @@ test('handles $ characters, stray leading reph, and literal f before half-letter
   assert.equal(unicodeToKrutiDev('अर्$्$'), 'v$~$Z');
   // Earlier literal "क्f" must not be corrupted when repositioning a later "क्ति"
   assert.equal(unicodeToKrutiDev('क्f व्यक्ति'), 'Df O;fä');
+});
+
+test('preserves pure English text verbatim in Unicode -> Kruti Dev', () => {
+  const sample = 'Hello World! Check https://example.com/box-1?x=10+20 (v2.0), ok?';
+  const detailed = unicodeToKrutiDevDetailed(sample);
+  assert.equal(detailed.text, sample);
+  assert.deepEqual(detailed.segments, [{ kind: 'english', text: sample }]);
+});
+
+test('converts Devanagari while preserving English segments in mixed Unicode -> Kruti Dev', () => {
+  const mixed = 'मेरा नाम Rahul Sharma है और email test-user@example.com है।';
+  const detailed = unicodeToKrutiDevDetailed(mixed);
+  assert.equal(
+    detailed.text,
+    'esjk uke Rahul Sharma gS vkSj email test-user@example.com gSA',
+  );
+  assert.deepEqual(detailed.segments, [
+    { kind: 'kruti', text: 'esjk uke ' },
+    { kind: 'english', text: 'Rahul Sharma' },
+    { kind: 'kruti', text: ' gS vkSj ' },
+    { kind: 'english', text: 'email test-user@example.com' },
+    { kind: 'kruti', text: ' gSA' },
+  ]);
+
+  // Parentheses and quotes around English stay English; Devanagari danda converts cleanly
+  const parens = unicodeToKrutiDevDetailed('भारत (India) और "AI" मेरा देश है।');
+  assert.equal(parens.text, 'Hkkjr (India) vkSj "AI" esjk ns\'k gSA');
+  assert.deepEqual(parens.segments, [
+    { kind: 'kruti', text: 'Hkkjr ' },
+    { kind: 'english', text: '(India)' },
+    { kind: 'kruti', text: ' vkSj ' },
+    { kind: 'english', text: '"AI"' },
+    { kind: 'kruti', text: ' esjk ns\'k gSA' },
+  ]);
+
+  // Comma after Hindi converts to Kruti Dev while English word stays verbatim
+  const commaCase = unicodeToKrutiDevDetailed('यह PDF file है, कृपया download करें।');
+  assert.equal(commaCase.text, ';g PDF file gS] —i;k download djsaA');
 });

@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Columns2, History, Link2, Moon, Redo2, Sun, Undo2, Unlink2 } from 'lucide-react';
 import { ConverterPanel, type PasteButtonState } from './components/ConverterPanel';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ThemePicker } from './components/ThemePicker';
 import { getPasteShortcutLabel, readClipboardText } from './utils/clipboard';
-import { krutiDevToUnicode, unicodeToKrutiDev } from './utils/converter';
+import {
+  krutiDevToUnicode,
+  unicodeToKrutiDevDetailed,
+  type LegacySegment,
+} from './utils/converter';
 import {
   canRedo,
   canUndo,
@@ -83,6 +87,20 @@ const UNICODE_FONT_SIZE_CLASSES: Record<number, string> = {
   [6]: 'text-[21.5px] leading-[2.45]',
 };
 
+const INLINE_ENGLISH_FONT_SIZE_CLASSES: Record<number, string> = {
+  [-2]: 'font-sans text-[11.5px]',
+  [-1]: 'font-sans text-[12.5px]',
+  [0]: 'font-sans text-[14px]',
+  [1]: 'font-sans text-[15.5px]',
+  [2]: 'font-sans text-[17px]',
+  [3]: 'font-sans text-[18.5px]',
+  [4]: 'font-sans text-[20px]',
+  [5]: 'font-sans text-[21px]',
+  [6]: 'font-sans text-[22.5px]',
+};
+
+const HAS_LATIN_REGEX = /[A-Za-z]/;
+
 function readInitialDraft(): DraftSnapshot {
   try {
     const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
@@ -145,14 +163,21 @@ function copyTextareaContent(
   textarea: HTMLTextAreaElement | null,
   text: string,
   onSuccess: () => void,
+  selectTextarea = true,
 ): void {
   if (!text) {
     return;
   }
 
-  if (textarea) {
-    textarea.focus();
-    textarea.select();
+  const selectAll = () => {
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  };
+
+  if (selectTextarea) {
+    selectAll();
   }
 
   if (navigator.clipboard?.writeText) {
@@ -161,6 +186,9 @@ function copyTextareaContent(
       .then(onSuccess)
       .catch(() => {
         try {
+          if (!selectTextarea) {
+            selectAll();
+          }
           if (document.execCommand('copy')) {
             onSuccess();
           }
@@ -172,6 +200,9 @@ function copyTextareaContent(
   }
 
   try {
+    if (!selectTextarea) {
+      selectAll();
+    }
     if (document.execCommand('copy')) {
       onSuccess();
     }
@@ -210,9 +241,15 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<SavedDraft[]>(() => readInitialSavedDrafts());
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [lastEditSource, setLastEditSource] = useState<PaneId>('unicode');
+  const [legacySegmentsCache, setLegacySegmentsCache] = useState<{
+    text: string;
+    segments: readonly LegacySegment[];
+  } | null>(null);
 
   const formRef = useRef<HTMLFormElement>(null);
   const legacyTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const legacyMixedViewRef = useRef<HTMLDivElement>(null);
   const unicodeTextareaRef = useRef<HTMLTextAreaElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const pasteTimerRef = useRef<number | null>(null);
@@ -234,6 +271,28 @@ export default function App() {
   const redoAvailable = canRedo(undoState);
   const isDark = prefs.theme === 'dark';
   const activeTheme = getThemeConfig(prefs.colorTheme);
+
+  const legacyDisplaySegments = useMemo<readonly LegacySegment[] | null>(() => {
+    if (!legacyText || lastEditSource === 'legacy') {
+      return null;
+    }
+    if (legacySegmentsCache && legacySegmentsCache.text === legacyText) {
+      return legacySegmentsCache.segments;
+    }
+    if (unicodeText.length <= LARGE_TEXT_THRESHOLD && HAS_LATIN_REGEX.test(unicodeText)) {
+      const detailed = unicodeToKrutiDevDetailed(unicodeText);
+      if (detailed.text === legacyText) {
+        return detailed.segments;
+      }
+    }
+    return null;
+  }, [lastEditSource, legacySegmentsCache, legacyText, unicodeText]);
+
+  const hasMixedLegacyDisplayRef = useRef(false);
+  hasMixedLegacyDisplayRef.current = Boolean(
+    legacyDisplaySegments?.some((seg) => seg.kind === 'english') &&
+      legacyDisplaySegments?.some((seg) => seg.kind === 'kruti'),
+  );
 
   const cancelPendingAsyncConversion = useCallback(() => {
     requestIdRef.current += 1;
@@ -352,9 +411,14 @@ export default function App() {
           { type: 'module' },
         );
         worker.onmessage = (event: MessageEvent<ConvertWorkerResponse>) => {
-          const { id, direction, result } = event.data;
+          const { id, direction, result, segments } = event.data;
           if (id !== requestIdRef.current) {
             return;
+          }
+          if (direction === 'toKrutiDev' && segments) {
+            setLegacySegmentsCache({ text: result, segments });
+          } else if (direction === 'toUnicode') {
+            setLegacySegmentsCache(null);
           }
           setUndoState((prev) => ({
             ...prev,
@@ -392,17 +456,27 @@ export default function App() {
           return;
         }
 
-        const result =
-          direction === 'toUnicode' ? krutiDevToUnicode(text) : unicodeToKrutiDev(text);
+        if (direction === 'toUnicode') {
+          const result = krutiDevToUnicode(text);
+          if (requestId !== requestIdRef.current) {
+            return;
+          }
+          setLegacySegmentsCache(null);
+          setUndoState((prev) => ({
+            ...prev,
+            present: { ...prev.present, unicodeText: result },
+          }));
+          return;
+        }
+
+        const detailed = unicodeToKrutiDevDetailed(text);
         if (requestId !== requestIdRef.current) {
           return;
         }
+        setLegacySegmentsCache({ text: detailed.text, segments: detailed.segments });
         setUndoState((prev) => ({
           ...prev,
-          present:
-            direction === 'toUnicode'
-              ? { ...prev.present, unicodeText: result }
-              : { ...prev.present, legacyText: result },
+          present: { ...prev.present, legacyText: detailed.text },
         }));
       }, WORKER_DEBOUNCE_MS);
     },
@@ -411,12 +485,14 @@ export default function App() {
 
   const handleUndo = useCallback(() => {
     cancelPendingAsyncConversion();
+    setLastEditSource('unicode');
     setUndoState((prev) => undoSnapshot(prev));
     setCopiedPane(null);
   }, [cancelPendingAsyncConversion]);
 
   const handleRedo = useCallback(() => {
     cancelPendingAsyncConversion();
+    setLastEditSource('unicode');
     setUndoState((prev) => redoSnapshot(prev));
     setCopiedPane(null);
   }, [cancelPendingAsyncConversion]);
@@ -471,20 +547,30 @@ export default function App() {
         return;
       }
 
-      const sourceEl = source === 'legacy' ? legacyTextareaRef.current : unicodeTextareaRef.current;
-      const targetEl = source === 'legacy' ? unicodeTextareaRef.current : legacyTextareaRef.current;
+      const sourceEl =
+        source === 'legacy'
+          ? (legacyMixedViewRef.current ?? legacyTextareaRef.current)
+          : unicodeTextareaRef.current;
+      const targetEl =
+        source === 'legacy'
+          ? unicodeTextareaRef.current
+          : (legacyMixedViewRef.current ?? legacyTextareaRef.current);
       if (!sourceEl || !targetEl) {
         return;
       }
 
       scrollSyncLockRef.current = source;
-      targetEl.scrollTop = computeSyncedScrollTop(
+      const syncedTop = computeSyncedScrollTop(
         sourceEl.scrollTop,
         sourceEl.scrollHeight,
         sourceEl.clientHeight,
         targetEl.scrollHeight,
         targetEl.clientHeight,
       );
+      targetEl.scrollTop = syncedTop;
+      if (source === 'unicode' && legacyMixedViewRef.current && legacyTextareaRef.current) {
+        legacyTextareaRef.current.scrollTop = syncedTop;
+      }
 
       if (scrollUnlockFrameRef.current !== null) {
         window.cancelAnimationFrame(scrollUnlockFrameRef.current);
@@ -576,6 +662,8 @@ export default function App() {
 
   const applyLegacyInput = useCallback(
     (nextValue: string, forceCheckpoint = false) => {
+      setLastEditSource('legacy');
+      setLegacySegmentsCache(null);
       if (nextValue.length <= LARGE_TEXT_THRESHOLD) {
         cancelPendingAsyncConversion();
         const converted = krutiDevToUnicode(nextValue);
@@ -603,13 +691,15 @@ export default function App() {
 
   const applyUnicodeInput = useCallback(
     (nextValue: string, forceCheckpoint = false) => {
+      setLastEditSource('unicode');
       if (nextValue.length <= LARGE_TEXT_THRESHOLD) {
         cancelPendingAsyncConversion();
-        const converted = unicodeToKrutiDev(nextValue);
+        const detailed = unicodeToKrutiDevDetailed(nextValue);
+        setLegacySegmentsCache({ text: detailed.text, segments: detailed.segments });
         setUndoState((prev) =>
           pushSnapshot(
             prev,
-            { legacyText: converted, unicodeText: nextValue },
+            { legacyText: detailed.text, unicodeText: nextValue },
             { force: forceCheckpoint },
           ),
         );
@@ -720,10 +810,15 @@ export default function App() {
 
   const handleCopyLegacy = useCallback(() => {
     const current = presentRef.current;
-    copyTextareaContent(legacyTextareaRef.current, current.legacyText, () => {
-      recordDraftToHistory(current);
-      triggerCopyFeedback('legacy');
-    });
+    copyTextareaContent(
+      legacyTextareaRef.current,
+      current.legacyText,
+      () => {
+        recordDraftToHistory(current);
+        triggerCopyFeedback('legacy');
+      },
+      !hasMixedLegacyDisplayRef.current,
+    );
   }, [recordDraftToHistory, triggerCopyFeedback]);
 
   const handleCopyUnicode = useCallback(() => {
@@ -740,6 +835,7 @@ export default function App() {
       recordDraftToHistory(current);
     }
     cancelPendingAsyncConversion();
+    setLegacySegmentsCache(null);
     setUndoState((prev) =>
       pushSnapshot(prev, { legacyText: '', unicodeText: '' }, { force: true }),
     );
@@ -768,6 +864,8 @@ export default function App() {
   const handleRestoreDraft = useCallback(
     (draft: SavedDraft) => {
       cancelPendingAsyncConversion();
+      setLastEditSource('unicode');
+      setLegacySegmentsCache(null);
       const current = presentRef.current;
       if (
         (current.legacyText.trim() || current.unicodeText.trim()) &&
@@ -827,6 +925,8 @@ export default function App() {
   const legacyFontSizeClass = LEGACY_FONT_SIZE_CLASSES[prefs.fontStep] ?? 'text-[20px] leading-[1.7]';
   const unicodeFontSizeClass =
     UNICODE_FONT_SIZE_CLASSES[prefs.fontStep] ?? 'text-[13.5px] leading-[2.45]';
+  const inlineEnglishFontClass =
+    INLINE_ENGLISH_FONT_SIZE_CLASSES[prefs.fontStep] ?? 'font-sans text-[14px]';
 
   const headerIconButtonClass = activeTheme.headerButton;
   const activeSyncButtonClass = activeTheme.headerButtonActive;
@@ -984,6 +1084,10 @@ export default function App() {
               textareaId="legacy_text"
               textareaName="TextToConvert"
               textareaFontClass={`font-krutidev ${legacyFontSizeClass}`}
+              englishFontClass={inlineEnglishFontClass}
+              englishTextareaFontClass={`font-sans ${unicodeFontSizeClass}`}
+              displaySegments={legacyDisplaySegments}
+              mixedViewRef={legacyMixedViewRef}
               containerClassName={
                 showSplitDivider
                   ? `flex-1 lg:flex-none lg:basis-[var(--split-left,50%)] border-b lg:border-b-0 ${activeTheme.leftPaneDividerBorder}`
