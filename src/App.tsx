@@ -79,9 +79,9 @@ import {
   type SavedDraft,
 } from './utils/savedDrafts';
 import {
-  DEFAULT_COLOR_THEME,
   getThemeConfig,
   isColorThemeId,
+  pickRandomColorTheme,
   type ColorThemeId,
 } from './utils/themes';
 import {
@@ -164,25 +164,55 @@ function readInitialDraft(): DraftSnapshot {
   }
 }
 
-function readInitialPrefs(): UserPrefs {
-  const defaults: UserPrefs = {
-    theme: 'light',
-    colorTheme: DEFAULT_COLOR_THEME,
-    fontStep: 0,
-    syncScroll: false,
-    splitPercent: DEFAULT_SPLIT_PERCENT,
-  };
+const LAST_RANDOM_THEME_KEY = 'kd_converter_last_theme_v1';
+
+function pickFreshSessionTheme(fallbackLastTheme?: unknown): ColorThemeId {
+  let previousTheme: ColorThemeId | null = isColorThemeId(fallbackLastTheme)
+    ? fallbackLastTheme
+    : null;
   try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) {
-      return defaults;
+    const storedLast = window.sessionStorage.getItem(LAST_RANDOM_THEME_KEY);
+    if (isColorThemeId(storedLast)) {
+      previousTheme = storedLast;
     }
+  } catch {
+    // Session storage unavailable
+  }
+
+  const nextTheme = pickRandomColorTheme(previousTheme);
+  try {
+    window.sessionStorage.setItem(LAST_RANDOM_THEME_KEY, nextTheme);
+  } catch {
+    // Session storage unavailable
+  }
+  return nextTheme;
+}
+
+function readInitialPrefs(): UserPrefs {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+  } catch {
+    // Storage unavailable
+  }
+
+  if (!raw) {
+    return {
+      theme: 'light',
+      colorTheme: pickFreshSessionTheme(),
+      fontStep: 0,
+      syncScroll: false,
+      splitPercent: DEFAULT_SPLIT_PERCENT,
+    };
+  }
+
+  try {
     const parsed = JSON.parse(raw) as Partial<
       Record<keyof UserPrefs | 'syncScrollV2', unknown>
     >;
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
-      colorTheme: isColorThemeId(parsed.colorTheme) ? parsed.colorTheme : DEFAULT_COLOR_THEME,
+      colorTheme: pickFreshSessionTheme(parsed.colorTheme),
       fontStep: typeof parsed.fontStep === 'number' ? clampFontStep(parsed.fontStep) : 0,
       syncScroll:
         parsed.syncScrollV2 === true && typeof parsed.syncScroll === 'boolean'
@@ -194,7 +224,13 @@ function readInitialPrefs(): UserPrefs {
           : DEFAULT_SPLIT_PERCENT,
     };
   } catch {
-    return defaults;
+    return {
+      theme: 'light',
+      colorTheme: pickFreshSessionTheme(),
+      fontStep: 0,
+      syncScroll: false,
+      splitPercent: DEFAULT_SPLIT_PERCENT,
+    };
   }
 }
 
@@ -1510,6 +1546,11 @@ export default function App() {
   };
 
   const handleSelectColorTheme = useCallback((colorTheme: ColorThemeId) => {
+    try {
+      window.sessionStorage.setItem(LAST_RANDOM_THEME_KEY, colorTheme);
+    } catch {
+      // Session storage unavailable
+    }
     setPrefs((prev) => ({ ...prev, colorTheme }));
   }, []);
 

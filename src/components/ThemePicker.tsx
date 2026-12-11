@@ -62,7 +62,7 @@ export const ThemePicker = memo(function ThemePicker({
         <div
           role="menu"
           aria-label="Choose color theme"
-          className="absolute right-0 mt-1.5 z-40 w-44 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#111827] shadow-lg p-1.5"
+          className="absolute right-0 mt-1.5 z-40 w-48 max-h-[70vh] overflow-y-auto rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#111827] shadow-lg p-1.5"
         >
           {COLOR_THEME_LIST.map((option) => {
             const isSelected = option.id === value;
