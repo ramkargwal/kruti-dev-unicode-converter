@@ -443,6 +443,8 @@ export interface UnicodeToKrutiResult {
 const HAS_LATIN_LETTER = /[A-Za-z]/;
 const HAS_DEVANAGARI = /[\u0900-\u097F]/;
 const MIXED_TOKEN_REGEX = /([\u0900-\u097F\u200c\u200d]+|[A-Za-z]+)/g;
+const SPLIT_BEFORE_ENGLISH_REGEX = /^([\s\S]*\s)(\S*)$/;
+const SPLIT_AFTER_ENGLISH_REGEX = /^(\S*)(\s[\s\S]*)$/;
 
 interface RawSegment {
   kind: 'kruti' | 'english';
@@ -510,7 +512,7 @@ function splitMixedUnicodeInput(input: string): RawSegment[] {
     } else if (prevKind === 'devanagari' && nextKind === 'english') {
       // Split at last whitespace: leading punctuation + whitespace stays with Devanagari,
       // trailing punctuation glued to the English token (e.g. "(", '"') stays with English.
-      const wsMatch = /^([\s\S]*\s)(\S*)$/.exec(token.text);
+      const wsMatch = SPLIT_BEFORE_ENGLISH_REGEX.exec(token.text);
       if (wsMatch) {
         appendSegment(segments, 'kruti', wsMatch[1]);
         appendSegment(segments, 'english', wsMatch[2]);
@@ -521,7 +523,7 @@ function splitMixedUnicodeInput(input: string): RawSegment[] {
       // prevKind === 'english' && nextKind === 'devanagari'
       // Split at first whitespace: punctuation glued to the end of English (e.g. ")", ".", ",")
       // stays with English; whitespace + punctuation before Devanagari stays with Devanagari.
-      const wsMatch = /^(\S*)(\s[\s\S]*)$/.exec(token.text);
+      const wsMatch = SPLIT_AFTER_ENGLISH_REGEX.exec(token.text);
       if (wsMatch) {
         appendSegment(segments, 'english', wsMatch[1]);
         appendSegment(segments, 'kruti', wsMatch[2]);

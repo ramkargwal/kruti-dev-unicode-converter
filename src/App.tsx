@@ -1,15 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { Columns2, History, Link2, Moon, Redo2, Sun, Undo2, Unlink2 } from 'lucide-react';
 import { ConverterPanel, type PasteButtonState } from './components/ConverterPanel';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ThemePicker } from './components/ThemePicker';
-import { getPasteShortcutLabel, readClipboardText } from './utils/clipboard';
+import {
+  copyRichTextToClipboard,
+  getPasteShortcutLabel,
+  readClipboardText,
+} from './utils/clipboard';
 import {
   krutiDevToUnicode,
   unicodeToKrutiDevDetailed,
   type LegacySegment,
 } from './utils/converter';
+import {
+  buildWordClipboardHtml,
+  convertLegacySegmentsToUnicode,
+  parseWordClipboardHtml,
+  sliceLegacySegments,
+  spliceLegacySegments,
+} from './utils/wordPaste';
 import {
   canRedo,
   canUndo,
@@ -163,21 +183,14 @@ function copyTextareaContent(
   textarea: HTMLTextAreaElement | null,
   text: string,
   onSuccess: () => void,
-  selectTextarea = true,
 ): void {
   if (!text) {
     return;
   }
 
-  const selectAll = () => {
-    if (textarea) {
-      textarea.focus();
-      textarea.select();
-    }
-  };
-
-  if (selectTextarea) {
-    selectAll();
+  if (textarea) {
+    textarea.focus();
+    textarea.select();
   }
 
   if (navigator.clipboard?.writeText) {
@@ -186,9 +199,6 @@ function copyTextareaContent(
       .then(onSuccess)
       .catch(() => {
         try {
-          if (!selectTextarea) {
-            selectAll();
-          }
           if (document.execCommand('copy')) {
             onSuccess();
           }
@@ -200,9 +210,6 @@ function copyTextareaContent(
   }
 
   try {
-    if (!selectTextarea) {
-      selectAll();
-    }
     if (document.execCommand('copy')) {
       onSuccess();
     }
@@ -273,11 +280,14 @@ export default function App() {
   const activeTheme = getThemeConfig(prefs.colorTheme);
 
   const legacyDisplaySegments = useMemo<readonly LegacySegment[] | null>(() => {
-    if (!legacyText || lastEditSource === 'legacy') {
+    if (!legacyText) {
       return null;
     }
     if (legacySegmentsCache && legacySegmentsCache.text === legacyText) {
       return legacySegmentsCache.segments;
+    }
+    if (lastEditSource === 'legacy') {
+      return null;
     }
     if (unicodeText.length <= LARGE_TEXT_THRESHOLD && HAS_LATIN_REGEX.test(unicodeText)) {
       const detailed = unicodeToKrutiDevDetailed(unicodeText);
@@ -288,11 +298,8 @@ export default function App() {
     return null;
   }, [lastEditSource, legacySegmentsCache, legacyText, unicodeText]);
 
-  const hasMixedLegacyDisplayRef = useRef(false);
-  hasMixedLegacyDisplayRef.current = Boolean(
-    legacyDisplaySegments?.some((seg) => seg.kind === 'english') &&
-      legacyDisplaySegments?.some((seg) => seg.kind === 'kruti'),
-  );
+  const legacyDisplaySegmentsRef = useRef<readonly LegacySegment[] | null>(null);
+  legacyDisplaySegmentsRef.current = legacyDisplaySegments;
 
   const cancelPendingAsyncConversion = useCallback(() => {
     requestIdRef.current += 1;
@@ -718,17 +725,61 @@ export default function App() {
     [cancelPendingAsyncConversion, scheduleLargeConversion],
   );
 
+  const applyLegacyRichSegments = useCallback(
+    (nextSegments: readonly LegacySegment[], nextUnicodeText?: string) => {
+      cancelPendingAsyncConversion();
+      const nextLegacyText = nextSegments.map((seg) => seg.text).join('');
+      const resolvedUnicodeText =
+        nextUnicodeText !== undefined
+          ? nextUnicodeText
+          : convertLegacySegmentsToUnicode(nextSegments);
+
+      setLastEditSource('legacy');
+      setLegacySegmentsCache({ text: nextLegacyText, segments: nextSegments });
+      setUndoState((prev) =>
+        pushSnapshot(
+          prev,
+          { legacyText: nextLegacyText, unicodeText: resolvedUnicodeText },
+          { force: true },
+        ),
+      );
+    },
+    [cancelPendingAsyncConversion],
+  );
+
   const handlePasteIntoPane = useCallback(
     async (pane: PaneId) => {
       const textarea = pane === 'legacy' ? legacyTextareaRef.current : unicodeTextareaRef.current;
-      const outcome = await readClipboardText();
+      const outcome = await readClipboardText({ preferHtml: pane === 'legacy' });
 
       if (outcome.status === 'pasted') {
         if (pane === 'legacy') {
-          applyLegacyInput(outcome.text, true);
-        } else {
-          applyUnicodeInput(outcome.text, true);
+          if (outcome.html) {
+            const parsed = parseWordClipboardHtml(outcome.html);
+            if (parsed) {
+              applyLegacyRichSegments(parsed.segments, parsed.unicodeText);
+              const isMixed =
+                parsed.segments.some((seg) => seg.kind === 'english') &&
+                parsed.segments.some((seg) => seg.kind === 'kruti');
+              if (!isMixed) {
+                textarea?.focus();
+              }
+              triggerPasteFeedback(pane, 'pasted', 1600);
+              return;
+            }
+          }
+          if (outcome.text.length > 0) {
+            applyLegacyInput(outcome.text, true);
+            textarea?.focus();
+            triggerPasteFeedback(pane, 'pasted', 1600);
+            return;
+          }
+          textarea?.focus();
+          triggerPasteFeedback(pane, 'empty', 1800);
+          return;
         }
+
+        applyUnicodeInput(outcome.text, true);
         textarea?.focus();
         triggerPasteFeedback(pane, 'pasted', 1600);
         return;
@@ -741,7 +792,7 @@ export default function App() {
         triggerPasteFeedback(pane, 'blocked', 3000);
       }
     },
-    [applyLegacyInput, applyUnicodeInput, triggerPasteFeedback],
+    [applyLegacyInput, applyLegacyRichSegments, applyUnicodeInput, triggerPasteFeedback],
   );
 
   const handleLegacyChange = useCallback(
@@ -799,27 +850,141 @@ export default function App() {
   );
 
   const handleLegacyNativePaste = useCallback(
-    () => triggerPasteFeedback('legacy', 'pasted', 1400),
-    [triggerPasteFeedback],
+    (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      const html = event.clipboardData?.getData('text/html') ?? '';
+      if (html) {
+        const parsed = parseWordClipboardHtml(html);
+        if (parsed) {
+          event.preventDefault();
+          const textarea = event.currentTarget;
+          const currentLegacy = presentRef.current.legacyText;
+          const selStart = textarea.selectionStart ?? currentLegacy.length;
+          const selEnd = textarea.selectionEnd ?? currentLegacy.length;
+
+          const isFullReplace =
+            currentLegacy.length === 0 || (selStart === 0 && selEnd === currentLegacy.length);
+
+          if (isFullReplace) {
+            applyLegacyRichSegments(parsed.segments, parsed.unicodeText);
+            const isMixed =
+              parsed.segments.some((seg) => seg.kind === 'english') &&
+              parsed.segments.some((seg) => seg.kind === 'kruti');
+            if (isMixed) {
+              textarea.blur();
+            } else {
+              const nextCaret = parsed.legacyText.length;
+              window.requestAnimationFrame(() => {
+                if (legacyTextareaRef.current) {
+                  legacyTextareaRef.current.setSelectionRange(nextCaret, nextCaret);
+                }
+              });
+            }
+          } else {
+            const baseSegments: readonly LegacySegment[] = legacyDisplaySegmentsRef.current ?? [
+              { kind: 'kruti', text: currentLegacy },
+            ];
+            const nextSegments = spliceLegacySegments(
+              baseSegments,
+              selStart,
+              selEnd,
+              parsed.segments,
+            );
+            applyLegacyRichSegments(nextSegments);
+            const nextCaret = selStart + parsed.legacyText.length;
+            window.requestAnimationFrame(() => {
+              if (legacyTextareaRef.current) {
+                legacyTextareaRef.current.setSelectionRange(nextCaret, nextCaret);
+              }
+            });
+          }
+
+          triggerPasteFeedback('legacy', 'pasted', 1400);
+          return;
+        }
+      }
+      triggerPasteFeedback('legacy', 'pasted', 1400);
+    },
+    [applyLegacyRichSegments, triggerPasteFeedback],
   );
 
   const handleUnicodeNativePaste = useCallback(
-    () => triggerPasteFeedback('unicode', 'pasted', 1400),
+    (_event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      triggerPasteFeedback('unicode', 'pasted', 1400);
+    },
     [triggerPasteFeedback],
   );
 
   const handleCopyLegacy = useCallback(() => {
     const current = presentRef.current;
-    copyTextareaContent(
-      legacyTextareaRef.current,
-      current.legacyText,
-      () => {
+    if (!current.legacyText) {
+      return;
+    }
+    const segments: readonly LegacySegment[] = legacyDisplaySegmentsRef.current ?? [
+      { kind: 'kruti', text: current.legacyText },
+    ];
+    const html = buildWordClipboardHtml(segments);
+    void copyRichTextToClipboard(current.legacyText, html).then((copied) => {
+      if (copied) {
         recordDraftToHistory(current);
         triggerCopyFeedback('legacy');
-      },
-      !hasMixedLegacyDisplayRef.current,
-    );
+      }
+    });
   }, [recordDraftToHistory, triggerCopyFeedback]);
+
+  const handleLegacyNativeCopy = useCallback(
+    (event: ReactClipboardEvent<HTMLElement>) => {
+      const current = presentRef.current;
+      if (!current.legacyText || !event.clipboardData) {
+        return;
+      }
+
+      const fullSegments: readonly LegacySegment[] = legacyDisplaySegmentsRef.current ?? [
+        { kind: 'kruti', text: current.legacyText },
+      ];
+
+      let start = 0;
+      let end = current.legacyText.length;
+
+      if (event.currentTarget instanceof HTMLTextAreaElement) {
+        const selStart = event.currentTarget.selectionStart;
+        const selEnd = event.currentTarget.selectionEnd;
+        if (selStart === selEnd) {
+          return;
+        }
+        start = selStart;
+        end = selEnd;
+      } else if (legacyMixedViewRef.current) {
+        const selection = window.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+          return;
+        }
+        const range = selection.getRangeAt(0);
+        if (!legacyMixedViewRef.current.contains(range.commonAncestorContainer)) {
+          return;
+        }
+        const preRange = document.createRange();
+        preRange.selectNodeContents(legacyMixedViewRef.current);
+        preRange.setEnd(range.startContainer, range.startOffset);
+        start = preRange.toString().length;
+        end = start + range.toString().length;
+      }
+
+      const selectedSegments = sliceLegacySegments(fullSegments, start, end);
+      if (selectedSegments.length === 0) {
+        return;
+      }
+
+      const selectedPlain = selectedSegments.map((seg) => seg.text).join('');
+      const isPartialInline =
+        (start > 0 || end < current.legacyText.length) && !selectedPlain.includes('\n');
+      const html = buildWordClipboardHtml(selectedSegments, { inline: isPartialInline });
+
+      event.preventDefault();
+      event.clipboardData.setData('text/plain', selectedPlain);
+      event.clipboardData.setData('text/html', html);
+    },
+    [],
+  );
 
   const handleCopyUnicode = useCallback(() => {
     const current = presentRef.current;
@@ -1105,6 +1270,7 @@ export default function App() {
               onPaste={handleLegacyPaste}
               onNativePaste={handleLegacyNativePaste}
               onCopy={handleCopyLegacy}
+              onNativeCopy={handleLegacyNativeCopy}
               onClear={handleClearAll}
               onToggleExpand={handleToggleExpandLegacy}
               onScroll={handleLegacyScroll}

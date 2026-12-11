@@ -1,4 +1,12 @@
-import { memo, useRef, useState, type ChangeEvent, type RefObject } from 'react';
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type RefObject,
+} from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -37,8 +45,9 @@ interface ConverterPanelProps {
   onUploadText: (text: string) => void;
   onDownload: () => void;
   onPaste: () => void;
-  onNativePaste: () => void;
+  onNativePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   onCopy: () => void;
+  onNativeCopy?: (event: ClipboardEvent<HTMLElement>) => void;
   onClear: () => void;
   onToggleExpand: () => void;
   onScroll: () => void;
@@ -69,6 +78,7 @@ export const ConverterPanel = memo(function ConverterPanel({
   onPaste,
   onNativePaste,
   onCopy,
+  onNativeCopy,
   onClear,
   onToggleExpand,
   onScroll,
@@ -77,12 +87,30 @@ export const ConverterPanel = memo(function ConverterPanel({
   const [isTextareaFocused, setIsTextareaFocused] = useState(false);
   const isEmpty = value.length === 0;
 
-  const hasEnglishSegments = Boolean(displaySegments?.some((seg) => seg.kind === 'english'));
-  const hasKrutiSegments = Boolean(displaySegments?.some((seg) => seg.kind === 'kruti'));
+  let hasEnglishSegments = false;
+  let hasKrutiSegments = false;
+  if (displaySegments) {
+    for (let i = 0; i < displaySegments.length; i++) {
+      if (displaySegments[i].kind === 'english') {
+        hasEnglishSegments = true;
+      } else {
+        hasKrutiSegments = true;
+      }
+      if (hasEnglishSegments && hasKrutiSegments) {
+        break;
+      }
+    }
+  }
   const isPureEnglish = hasEnglishSegments && !hasKrutiSegments;
   const showMixedOverlay = hasEnglishSegments && hasKrutiSegments && !isTextareaFocused;
   const activeTextareaFontClass =
     isPureEnglish && englishTextareaFontClass ? englishTextareaFontClass : textareaFontClass;
+
+  useEffect(() => {
+    if (showMixedOverlay && mixedViewRef?.current && textareaRef.current) {
+      mixedViewRef.current.scrollTop = textareaRef.current.scrollTop;
+    }
+  }, [mixedViewRef, showMixedOverlay, textareaRef]);
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -257,6 +285,7 @@ export const ConverterPanel = memo(function ConverterPanel({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onPaste={onNativePaste}
+          onCopy={onNativeCopy}
           onScroll={onScroll}
           onFocus={() => setIsTextareaFocused(true)}
           onBlur={() => setIsTextareaFocused(false)}
@@ -269,6 +298,7 @@ export const ConverterPanel = memo(function ConverterPanel({
         {showMixedOverlay && displaySegments && (
           <div
             ref={mixedViewRef}
+            onCopy={onNativeCopy}
             onScroll={() => {
               if (mixedViewRef?.current && textareaRef.current) {
                 textareaRef.current.scrollTop = mixedViewRef.current.scrollTop;
