@@ -1,0 +1,8 @@
+{
+  "name": "Kruti Dev to Unicode Hindi Font Converter",
+  "description": "Kruti Dev 010 to Unicode (Mangal) and Unicode to Kruti Dev 010 Hindi font converter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

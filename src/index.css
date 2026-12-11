@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Kruti Dev 010";
+  src:
+    local("Kruti Dev 010"),
+    local("Kruti Dev 010 Regular"),
+    url("/fonts/KrutiDev010.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Poppins", system-ui, -apple-system, sans-serif;
+  --font-devanagari: "Poppins", "Noto Sans Devanagari", system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    width: 100%;
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-krutidev {
+  font-family: "Kruti Dev 010", "Plus Jakarta Sans", sans-serif;
+}
+
+.font-devanagari {
+  font-family: var(--font-devanagari);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
