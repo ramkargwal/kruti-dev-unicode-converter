@@ -16,11 +16,13 @@ import {
   Minimize,
   Moon,
   Redo2,
+  Search,
   Sun,
   Undo2,
   Unlink2,
 } from 'lucide-react';
 import { ConverterPanel, type PasteButtonState } from './components/ConverterPanel';
+import { FindReplaceBar, type FindReplaceTarget } from './components/FindReplaceBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ThemePicker } from './components/ThemePicker';
@@ -34,6 +36,20 @@ import {
   unicodeToKrutiDevDetailed,
   type LegacySegment,
 } from './utils/converter';
+import {
+  buildExportFilename,
+  buildKrutiDevDocx,
+  buildUnicodeDocx,
+  parseDocxFile,
+} from './utils/docx';
+import {
+  findAllMatches,
+  replaceAllLegacySegments,
+  replaceAllMatches,
+  replaceLegacySegmentsAt,
+  replaceMatchAt,
+  type TextMatch,
+} from './utils/findReplace';
 import {
   buildWordClipboardHtml,
   convertLegacySegmentsToUnicode,
@@ -229,12 +245,14 @@ function copyTextareaContent(
   }
 }
 
-function downloadTextFile(filename: string, content: string, includeUtf8Bom: boolean): void {
-  if (!content) {
-    return;
-  }
-  const payload = includeUtf8Bom ? `\uFEFF${content}` : content;
-  const blob = new Blob([payload], { type: 'text/plain;charset=utf-8' });
+const DOCX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+function isDocxFile(file: File): boolean {
+  return file.name.toLowerCase().endsWith('.docx') || file.type === DOCX_MIME_TYPE;
+}
+
+function triggerBlobDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -243,6 +261,20 @@ function downloadTextFile(filename: string, content: string, includeUtf8Bom: boo
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadTextFile(filename: string, content: string, includeUtf8Bom: boolean): void {
+  if (!content) {
+    return;
+  }
+  const payload = includeUtf8Bom ? `\uFEFF${content}` : content;
+  triggerBlobDownload(filename, new Blob([payload], { type: 'text/plain;charset=utf-8' }));
+}
+
+function downloadDocxFile(filename: string, bytes: Uint8Array): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  triggerBlobDownload(filename, new Blob([copy], { type: DOCX_MIME_TYPE }));
 }
 
 const PASTE_SHORTCUT_LABEL = getPasteShortcutLabel();
@@ -255,10 +287,22 @@ export default function App() {
     pane: PaneId;
     state: Exclude<PasteButtonState, 'idle'>;
   } | null>(null);
+  const [uploadFeedback, setUploadFeedback] = useState<{
+    pane: PaneId;
+    message: string;
+  } | null>(null);
   const [expandedPane, setExpandedPane] = useState<PaneId | null>(null);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<SavedDraft[]>(() => readInitialSavedDrafts());
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isFindReplaceOpen, setIsFindReplaceOpen] = useState(false);
+  const [findTarget, setFindTarget] = useState<FindReplaceTarget>('unicode');
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findWholeWord, setFindWholeWord] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [findStatusMessage, setFindStatusMessage] = useState<string | null>(null);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [lastEditSource, setLastEditSource] = useState<PaneId>('unicode');
@@ -271,8 +315,13 @@ export default function App() {
   const legacyTextareaRef = useRef<HTMLTextAreaElement>(null);
   const legacyMixedViewRef = useRef<HTMLDivElement>(null);
   const unicodeTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusedPaneRef = useRef<PaneId>('unicode');
+  const uploadedFileNameRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const pasteTimerRef = useRef<number | null>(null);
+  const uploadTimerRef = useRef<number | null>(null);
+  const findStatusTimerRef = useRef<number | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const workerDisabledRef = useRef(false);
   const workerTimerRef = useRef<number | null>(null);
@@ -407,6 +456,12 @@ export default function App() {
       if (pasteTimerRef.current !== null) {
         window.clearTimeout(pasteTimerRef.current);
       }
+      if (uploadTimerRef.current !== null) {
+        window.clearTimeout(uploadTimerRef.current);
+      }
+      if (findStatusTimerRef.current !== null) {
+        window.clearTimeout(findStatusTimerRef.current);
+      }
       if (workerTimerRef.current !== null) {
         window.clearTimeout(workerTimerRef.current);
       }
@@ -517,10 +572,109 @@ export default function App() {
     setCopiedPane(null);
   }, [cancelPendingAsyncConversion]);
 
-  // Keyboard shortcuts: Escape closes history drawer or restores expanded pane; Ctrl+Z/Y for Undo/Redo
+  const findTargetText = findTarget === 'unicode' ? unicodeText : legacyText;
+
+  const findMatches = useMemo<TextMatch[]>(() => {
+    if (!isFindReplaceOpen || !findQuery) {
+      return [];
+    }
+    return findAllMatches(findTargetText, findQuery, {
+      caseSensitive: findCaseSensitive,
+      wholeWord: findWholeWord,
+    });
+  }, [findCaseSensitive, findQuery, findTargetText, findWholeWord, isFindReplaceOpen]);
+
+  const clampedMatchIndex =
+    findMatches.length === 0 ? 0 : Math.min(activeMatchIndex, findMatches.length - 1);
+
+  const scrollTextareaToMatch = useCallback(
+    (pane: PaneId, text: string, match: TextMatch, focusTextarea = false) => {
+      const textarea = pane === 'legacy' ? legacyTextareaRef.current : unicodeTextareaRef.current;
+      if (!textarea) {
+        return;
+      }
+      const lineIndex = text.slice(0, match.start).split('\n').length - 1;
+      const computedLineHeight = parseFloat(window.getComputedStyle(textarea).lineHeight);
+      const lineHeight = Number.isFinite(computedLineHeight) ? computedLineHeight : 28;
+      const targetScrollTop = Math.max(
+        0,
+        Math.min(
+          lineIndex * lineHeight - textarea.clientHeight * 0.35,
+          Math.max(0, textarea.scrollHeight - textarea.clientHeight),
+        ),
+      );
+      textarea.scrollTop = targetScrollTop;
+      if (pane === 'legacy' && legacyMixedViewRef.current) {
+        legacyMixedViewRef.current.scrollTop = targetScrollTop;
+      }
+      try {
+        textarea.setSelectionRange(match.start, match.end);
+      } catch {
+        // Ignore selection errors when textarea is hidden
+      }
+      if (focusTextarea) {
+        textarea.focus();
+      }
+    },
+    [],
+  );
+
+  const openFindReplace = useCallback((preferredTarget?: FindReplaceTarget) => {
+    const activeEl = document.activeElement;
+    let nextTarget: FindReplaceTarget = preferredTarget ?? lastFocusedPaneRef.current;
+    let selectedSeed = '';
+
+    if (activeEl === legacyTextareaRef.current && legacyTextareaRef.current) {
+      nextTarget = 'legacy';
+      const { selectionStart, selectionEnd, value } = legacyTextareaRef.current;
+      if (selectionEnd > selectionStart && selectionEnd - selectionStart <= 120) {
+        const slice = value.slice(selectionStart, selectionEnd);
+        if (!slice.includes('\n')) {
+          selectedSeed = slice;
+        }
+      }
+    } else if (activeEl === unicodeTextareaRef.current && unicodeTextareaRef.current) {
+      nextTarget = 'unicode';
+      const { selectionStart, selectionEnd, value } = unicodeTextareaRef.current;
+      if (selectionEnd > selectionStart && selectionEnd - selectionStart <= 120) {
+        const slice = value.slice(selectionStart, selectionEnd);
+        if (!slice.includes('\n')) {
+          selectedSeed = slice;
+        }
+      }
+    }
+
+    setFindTarget(nextTarget);
+    if (selectedSeed) {
+      setFindQuery(selectedSeed);
+      setActiveMatchIndex(0);
+    }
+    setIsFindReplaceOpen(true);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+
+  const handleCloseFindReplace = useCallback(() => {
+    setIsFindReplaceOpen(false);
+    setFindStatusMessage(null);
+  }, []);
+
+  // Keyboard shortcuts: Ctrl+H opens Find & Replace; Escape closes active overlays; Ctrl+Z/Y for Undo/Redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isFindReplaceOpen) {
+          event.preventDefault();
+          const currentMatch = findMatches[clampedMatchIndex];
+          setIsFindReplaceOpen(false);
+          setFindStatusMessage(null);
+          if (currentMatch) {
+            scrollTextareaToMatch(findTarget, findTargetText, currentMatch, true);
+          }
+          return;
+        }
         if (isHistoryOpen) {
           event.preventDefault();
           setIsHistoryOpen(false);
@@ -541,6 +695,11 @@ export default function App() {
         return;
       }
       const key = event.key.toLowerCase();
+      if (!event.shiftKey && !event.altKey && key === 'h') {
+        event.preventDefault();
+        openFindReplace();
+        return;
+      }
       if (!event.shiftKey && key === 'z' && !legacyText && !unicodeText && undoAvailable) {
         event.preventDefault();
         handleUndo();
@@ -552,13 +711,20 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    clampedMatchIndex,
     expandedPane,
+    findMatches,
+    findTarget,
+    findTargetText,
     handleRedo,
     handleUndo,
+    isFindReplaceOpen,
     isHistoryOpen,
     isPseudoFullscreen,
     legacyText,
+    openFindReplace,
     redoAvailable,
+    scrollTextareaToMatch,
     unicodeText,
     undoAvailable,
   ]);
@@ -843,39 +1009,265 @@ export default function App() {
     [applyUnicodeInput],
   );
 
-  const handleLegacyUpload = useCallback(
-    (val: string) => {
+  const triggerUploadError = useCallback((pane: PaneId, message: string) => {
+    setUploadFeedback({ pane, message });
+    if (uploadTimerRef.current !== null) {
+      window.clearTimeout(uploadTimerRef.current);
+    }
+    uploadTimerRef.current = window.setTimeout(() => {
+      setUploadFeedback(null);
+      uploadTimerRef.current = null;
+    }, 3800);
+  }, []);
+
+  const triggerFindStatus = useCallback((message: string) => {
+    setFindStatusMessage(message);
+    if (findStatusTimerRef.current !== null) {
+      window.clearTimeout(findStatusTimerRef.current);
+    }
+    findStatusTimerRef.current = window.setTimeout(() => {
+      setFindStatusMessage(null);
+      findStatusTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const handleUploadFileIntoPane = useCallback(
+    async (pane: PaneId, file: File) => {
       const current = presentRef.current;
-      if (current.legacyText.trim() || current.unicodeText.trim()) {
-        recordDraftToHistory(current);
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.doc') || file.type === 'application/msword') {
+        triggerUploadError(pane, 'Save .doc as .docx');
+        return;
       }
-      applyLegacyInput(val, true);
+
+      try {
+        if (isDocxFile(file)) {
+          const buffer = await file.arrayBuffer();
+          const parsed = parseDocxFile(new Uint8Array(buffer));
+          if (current.legacyText.trim() || current.unicodeText.trim()) {
+            recordDraftToHistory(current);
+          }
+          uploadedFileNameRef.current = file.name;
+          if (pane === 'legacy') {
+            if (parsed.hasKrutiFont) {
+              applyLegacyRichSegments(parsed.segments, parsed.unicodeText);
+            } else {
+              applyLegacyInput(parsed.rawText, true);
+            }
+          } else {
+            applyUnicodeInput(parsed.rawText, true);
+          }
+          return;
+        }
+
+        const content = (await file.text()).replace(/^\uFEFF/, '');
+        if (current.legacyText.trim() || current.unicodeText.trim()) {
+          recordDraftToHistory(current);
+        }
+        uploadedFileNameRef.current = file.name;
+        if (pane === 'legacy') {
+          applyLegacyInput(content, true);
+        } else {
+          applyUnicodeInput(content, true);
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error && /size limit|maximum allowed size/i.test(error.message)
+            ? 'File too large'
+            : 'Invalid .docx file';
+        triggerUploadError(pane, message);
+      }
     },
-    [applyLegacyInput, recordDraftToHistory],
+    [
+      applyLegacyInput,
+      applyLegacyRichSegments,
+      applyUnicodeInput,
+      recordDraftToHistory,
+      triggerUploadError,
+    ],
   );
 
-  const handleUnicodeUpload = useCallback(
-    (val: string) => {
-      const current = presentRef.current;
-      if (current.legacyText.trim() || current.unicodeText.trim()) {
-        recordDraftToHistory(current);
-      }
-      applyUnicodeInput(val, true);
-    },
-    [applyUnicodeInput, recordDraftToHistory],
+  const handleLegacyUploadFile = useCallback(
+    (file: File) => void handleUploadFileIntoPane('legacy', file),
+    [handleUploadFileIntoPane],
   );
 
-  const handleLegacyDownload = useCallback(() => {
+  const handleUnicodeUploadFile = useCallback(
+    (file: File) => void handleUploadFileIntoPane('unicode', file),
+    [handleUploadFileIntoPane],
+  );
+
+  const handleLegacyDownloadTxt = useCallback(() => {
     const current = presentRef.current;
     recordDraftToHistory(current);
-    downloadTextFile('krutidev-010.txt', current.legacyText, false);
+    const filename = buildExportFilename(
+      uploadedFileNameRef.current,
+      'krutidev-010',
+      'krutidev',
+      'txt',
+    );
+    downloadTextFile(filename, current.legacyText, false);
   }, [recordDraftToHistory]);
 
-  const handleUnicodeDownload = useCallback(() => {
+  const handleLegacyDownloadDocx = useCallback(() => {
+    const current = presentRef.current;
+    if (!current.legacyText) {
+      return;
+    }
+    const segments: readonly LegacySegment[] = legacyDisplaySegmentsRef.current ?? [
+      { kind: 'kruti', text: current.legacyText },
+    ];
+    recordDraftToHistory(current);
+    const filename = buildExportFilename(
+      uploadedFileNameRef.current,
+      'krutidev-010',
+      'krutidev',
+      'docx',
+    );
+    downloadDocxFile(filename, buildKrutiDevDocx(segments));
+  }, [recordDraftToHistory]);
+
+  const handleUnicodeDownloadTxt = useCallback(() => {
     const current = presentRef.current;
     recordDraftToHistory(current);
-    downloadTextFile('unicode-text.txt', current.unicodeText, true);
+    const filename = buildExportFilename(
+      uploadedFileNameRef.current,
+      'unicode-text',
+      'unicode',
+      'txt',
+    );
+    downloadTextFile(filename, current.unicodeText, true);
   }, [recordDraftToHistory]);
+
+  const handleUnicodeDownloadDocx = useCallback(() => {
+    const current = presentRef.current;
+    if (!current.unicodeText) {
+      return;
+    }
+    recordDraftToHistory(current);
+    const filename = buildExportFilename(
+      uploadedFileNameRef.current,
+      'unicode-text',
+      'unicode',
+      'docx',
+    );
+    downloadDocxFile(filename, buildUnicodeDocx(current.unicodeText));
+  }, [recordDraftToHistory]);
+
+  const handleFindQueryChange = useCallback((nextQuery: string) => {
+    setFindQuery(nextQuery);
+    setActiveMatchIndex(0);
+    setFindStatusMessage(null);
+  }, []);
+
+  const handleFindTargetChange = useCallback((nextTarget: FindReplaceTarget) => {
+    setFindTarget(nextTarget);
+    setActiveMatchIndex(0);
+    setFindStatusMessage(null);
+  }, []);
+
+  const handlePrevMatch = useCallback(() => {
+    if (findMatches.length === 0) {
+      return;
+    }
+    const nextIdx = (clampedMatchIndex - 1 + findMatches.length) % findMatches.length;
+    setActiveMatchIndex(nextIdx);
+    scrollTextareaToMatch(findTarget, findTargetText, findMatches[nextIdx], false);
+  }, [clampedMatchIndex, findMatches, findTarget, findTargetText, scrollTextareaToMatch]);
+
+  const handleNextMatch = useCallback(() => {
+    if (findMatches.length === 0) {
+      return;
+    }
+    const nextIdx = (clampedMatchIndex + 1) % findMatches.length;
+    setActiveMatchIndex(nextIdx);
+    scrollTextareaToMatch(findTarget, findTargetText, findMatches[nextIdx], false);
+  }, [clampedMatchIndex, findMatches, findTarget, findTargetText, scrollTextareaToMatch]);
+
+  const handleReplaceCurrent = useCallback(() => {
+    if (findMatches.length === 0) {
+      return;
+    }
+    const match = findMatches[clampedMatchIndex];
+    if (!match) {
+      return;
+    }
+
+    if (findTarget === 'unicode') {
+      const { nextText } = replaceMatchAt(presentRef.current.unicodeText, match, replaceQuery);
+      applyUnicodeInput(nextText, true);
+    } else if (legacyDisplaySegmentsRef.current) {
+      const nextSegments = replaceLegacySegmentsAt(
+        legacyDisplaySegmentsRef.current,
+        match,
+        replaceQuery,
+      );
+      applyLegacyRichSegments(nextSegments);
+    } else {
+      const { nextText } = replaceMatchAt(presentRef.current.legacyText, match, replaceQuery);
+      applyLegacyInput(nextText, true);
+    }
+
+    triggerFindStatus('1 replaced');
+  }, [
+    applyLegacyInput,
+    applyLegacyRichSegments,
+    applyUnicodeInput,
+    clampedMatchIndex,
+    findMatches,
+    findTarget,
+    replaceQuery,
+    triggerFindStatus,
+  ]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (findMatches.length === 0) {
+      return;
+    }
+    const count = findMatches.length;
+
+    if (findTarget === 'unicode') {
+      const { nextText } = replaceAllMatches(
+        presentRef.current.unicodeText,
+        findMatches,
+        replaceQuery,
+      );
+      applyUnicodeInput(nextText, true);
+    } else if (legacyDisplaySegmentsRef.current) {
+      const nextSegments = replaceAllLegacySegments(
+        legacyDisplaySegmentsRef.current,
+        findMatches,
+        replaceQuery,
+      );
+      applyLegacyRichSegments(nextSegments);
+    } else {
+      const { nextText } = replaceAllMatches(
+        presentRef.current.legacyText,
+        findMatches,
+        replaceQuery,
+      );
+      applyLegacyInput(nextText, true);
+    }
+
+    setActiveMatchIndex(0);
+    triggerFindStatus(`${count} replaced`);
+  }, [
+    applyLegacyInput,
+    applyLegacyRichSegments,
+    applyUnicodeInput,
+    findMatches,
+    findTarget,
+    replaceQuery,
+    triggerFindStatus,
+  ]);
+
+  const handleFocusLegacyPane = useCallback(() => {
+    lastFocusedPaneRef.current = 'legacy';
+  }, []);
+
+  const handleFocusUnicodePane = useCallback(() => {
+    lastFocusedPaneRef.current = 'unicode';
+  }, []);
 
   const handleLegacyPaste = useCallback(
     () => void handlePasteIntoPane('legacy'),
@@ -1037,6 +1429,7 @@ export default function App() {
     if (current.legacyText.trim() || current.unicodeText.trim()) {
       recordDraftToHistory(current);
     }
+    uploadedFileNameRef.current = null;
     cancelPendingAsyncConversion();
     setLegacySegmentsCache(null);
     setUndoState((prev) =>
@@ -1233,6 +1626,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() =>
+                isFindReplaceOpen ? handleCloseFindReplace() : openFindReplace()
+              }
+              aria-label="Find and Replace"
+              aria-expanded={isFindReplaceOpen}
+              title="Find & Replace (Ctrl+H)"
+              className={isFindReplaceOpen ? activeSyncButtonClass : headerIconButtonClass}
+            >
+              <Search size={15} strokeWidth={2} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsHistoryOpen((prev) => !prev)}
               aria-label="Saved history"
               aria-expanded={isHistoryOpen}
@@ -1331,6 +1737,30 @@ export default function App() {
         </div>
       </header>
 
+      <FindReplaceBar
+        open={isFindReplaceOpen}
+        target={findTarget}
+        findQuery={findQuery}
+        replaceQuery={replaceQuery}
+        caseSensitive={findCaseSensitive}
+        wholeWord={findWholeWord}
+        matchCount={findMatches.length}
+        activeMatchIndex={clampedMatchIndex}
+        statusMessage={findStatusMessage}
+        theme={activeTheme}
+        findInputRef={findInputRef}
+        onChangeTarget={handleFindTargetChange}
+        onChangeFind={handleFindQueryChange}
+        onChangeReplace={setReplaceQuery}
+        onToggleCaseSensitive={() => setFindCaseSensitive((prev) => !prev)}
+        onToggleWholeWord={() => setFindWholeWord((prev) => !prev)}
+        onPrevMatch={handlePrevMatch}
+        onNextMatch={handleNextMatch}
+        onReplaceCurrent={handleReplaceCurrent}
+        onReplaceAll={handleReplaceAll}
+        onClose={handleCloseFindReplace}
+      />
+
       {/* Full-Viewport Resizable Converter Workbench */}
       <main
         className={`flex-1 flex flex-col w-full min-h-0 ${
@@ -1351,6 +1781,7 @@ export default function App() {
               containerId="legacyContainer"
               title="Kruti Dev 010"
               ariaTarget="Kruti Dev 010 text"
+              docxSubtitle="Kruti Dev 010 + English fonts"
               palette={activeTheme.panel}
               textareaId="legacy_text"
               textareaName="TextToConvert"
@@ -1367,12 +1798,14 @@ export default function App() {
               value={legacyText}
               copied={copiedPane === 'legacy'}
               pasteState={pasteFeedback?.pane === 'legacy' ? pasteFeedback.state : 'idle'}
+              uploadError={uploadFeedback?.pane === 'legacy' ? uploadFeedback.message : null}
               pasteShortcutLabel={PASTE_SHORTCUT_LABEL}
               isExpanded={expandedPane === 'legacy'}
               textareaRef={legacyTextareaRef}
               onChange={handleLegacyChange}
-              onUploadText={handleLegacyUpload}
-              onDownload={handleLegacyDownload}
+              onUploadFile={handleLegacyUploadFile}
+              onDownloadTxt={handleLegacyDownloadTxt}
+              onDownloadDocx={handleLegacyDownloadDocx}
               onPaste={handleLegacyPaste}
               onNativePaste={handleLegacyNativePaste}
               onCopy={handleCopyLegacy}
@@ -1380,6 +1813,7 @@ export default function App() {
               onClear={handleClearAll}
               onToggleExpand={handleToggleExpandLegacy}
               onScroll={handleLegacyScroll}
+              onFocusPane={handleFocusLegacyPane}
             />
           )}
 
@@ -1417,6 +1851,7 @@ export default function App() {
               containerId="unicodeContainer"
               title="Unicode"
               ariaTarget="Unicode text"
+              docxSubtitle="Mangal + Calibri (UTF-8)"
               palette={activeTheme.panel}
               textareaId="unicode_text"
               textareaName="ConvertedText"
@@ -1425,18 +1860,21 @@ export default function App() {
               value={unicodeText}
               copied={copiedPane === 'unicode'}
               pasteState={pasteFeedback?.pane === 'unicode' ? pasteFeedback.state : 'idle'}
+              uploadError={uploadFeedback?.pane === 'unicode' ? uploadFeedback.message : null}
               pasteShortcutLabel={PASTE_SHORTCUT_LABEL}
               isExpanded={expandedPane === 'unicode'}
               textareaRef={unicodeTextareaRef}
               onChange={handleUnicodeChange}
-              onUploadText={handleUnicodeUpload}
-              onDownload={handleUnicodeDownload}
+              onUploadFile={handleUnicodeUploadFile}
+              onDownloadTxt={handleUnicodeDownloadTxt}
+              onDownloadDocx={handleUnicodeDownloadDocx}
               onPaste={handleUnicodePaste}
               onNativePaste={handleUnicodeNativePaste}
               onCopy={handleCopyUnicode}
               onClear={handleClearAll}
               onToggleExpand={handleToggleExpandUnicode}
               onScroll={handleUnicodeScroll}
+              onFocusPane={handleFocusUnicodePane}
             />
           )}
         </form>

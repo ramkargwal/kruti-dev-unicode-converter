@@ -1,10 +1,12 @@
 import {
   memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type ClipboardEvent,
+  type DragEvent,
   type RefObject,
 } from 'react';
 import {
@@ -12,12 +14,15 @@ import {
   ClipboardPaste,
   Copy,
   Download,
+  FileText,
+  FileType2,
   Maximize2,
   Minimize2,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { LegacySegment } from '../utils/converter';
+import { computeTextStats } from '../utils/textStats';
 import type { PanelPalette } from '../utils/themes';
 
 export type PasteButtonState = 'idle' | 'pasted' | 'empty' | 'blocked';
@@ -26,6 +31,7 @@ interface ConverterPanelProps {
   containerId: string;
   title: string;
   ariaTarget: string;
+  docxSubtitle: string;
   palette: PanelPalette;
   textareaId: string;
   textareaName: string;
@@ -38,12 +44,14 @@ interface ConverterPanelProps {
   value: string;
   copied: boolean;
   pasteState: PasteButtonState;
+  uploadError?: string | null;
   pasteShortcutLabel: string;
   isExpanded: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onChange: (nextValue: string) => void;
-  onUploadText: (text: string) => void;
-  onDownload: () => void;
+  onUploadFile: (file: File) => void;
+  onDownloadTxt: () => void;
+  onDownloadDocx: () => void;
   onPaste: () => void;
   onNativePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   onCopy: () => void;
@@ -51,12 +59,14 @@ interface ConverterPanelProps {
   onClear: () => void;
   onToggleExpand: () => void;
   onScroll: () => void;
+  onFocusPane?: () => void;
 }
 
 export const ConverterPanel = memo(function ConverterPanel({
   containerId,
   title,
   ariaTarget,
+  docxSubtitle,
   palette,
   textareaId,
   textareaName,
@@ -69,12 +79,14 @@ export const ConverterPanel = memo(function ConverterPanel({
   value,
   copied,
   pasteState,
+  uploadError = null,
   pasteShortcutLabel,
   isExpanded,
   textareaRef,
   onChange,
-  onUploadText,
-  onDownload,
+  onUploadFile,
+  onDownloadTxt,
+  onDownloadDocx,
   onPaste,
   onNativePaste,
   onCopy,
@@ -82,10 +94,16 @@ export const ConverterPanel = memo(function ConverterPanel({
   onClear,
   onToggleExpand,
   onScroll,
+  onFocusPane,
 }: ConverterPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
   const [isTextareaFocused, setIsTextareaFocused] = useState(false);
+  const [isDownloadMenuOpen, setIsDownloadMenuOpen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const isEmpty = value.length === 0;
+  const stats = useMemo(() => computeTextStats(value), [value]);
 
   let hasEnglishSegments = false;
   let hasKrutiSegments = false;
@@ -112,17 +130,84 @@ export const ConverterPanel = memo(function ConverterPanel({
     }
   }, [mixedViewRef, showMixedOverlay, textareaRef]);
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+  useEffect(() => {
+    if (!isDownloadMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+        setIsDownloadMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setIsDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isDownloadMenuOpen]);
+
+  useEffect(() => {
+    if (isEmpty && isDownloadMenuOpen) {
+      setIsDownloadMenuOpen(false);
+    }
+  }, [isDownloadMenuOpen, isEmpty]);
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) {
       return;
     }
-    try {
-      const content = await file.text();
-      onUploadText(content.replace(/^\uFEFF/, ''));
-    } catch {
-      // Ignore unreadable files
+    onUploadFile(file);
+  };
+
+  const hasDraggedFiles = (event: DragEvent<HTMLElement>): boolean =>
+    Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
+  const handleDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingFile(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingFile(false);
+    const file = event.dataTransfer.files?.[0];
+    if (file) {
+      onUploadFile(file);
     }
   };
 
@@ -153,8 +238,8 @@ export const ConverterPanel = memo(function ConverterPanel({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".txt,text/plain"
-            onChange={(event) => void handleFileChange(event)}
+            accept=".docx,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+            onChange={handleFileChange}
             className="hidden"
             tabIndex={-1}
             aria-hidden="true"
@@ -163,23 +248,90 @@ export const ConverterPanel = memo(function ConverterPanel({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            aria-label={`Upload ${ariaTarget} file`}
-            title="Upload .txt file"
-            className={iconActionClass}
+            aria-label={`Upload ${ariaTarget} (.docx or .txt)`}
+            title={uploadError ?? 'Upload .docx or .txt file (or drag & drop)'}
+            className={
+              uploadError
+                ? `inline-flex items-center gap-1 min-h-[34px] px-2 py-1.5 text-xs font-semibold rounded-md border border-[#DC2626]/40 bg-[#FEE2E2] dark:bg-[#450A0A]/60 text-[#B91C1C] dark:text-[#FCA5A5] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0`
+                : iconActionClass
+            }
           >
             <Upload size={14} strokeWidth={2} aria-hidden="true" />
+            {uploadError && <span className="hidden sm:inline">{uploadError}</span>}
           </button>
 
-          <button
-            type="button"
-            onClick={onDownload}
-            disabled={isEmpty}
-            aria-label={`Download ${ariaTarget} file`}
-            title="Download .txt file"
-            className={iconActionClass}
-          >
-            <Download size={14} strokeWidth={2} aria-hidden="true" />
-          </button>
+          <div ref={downloadMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsDownloadMenuOpen((prev) => !prev)}
+              disabled={isEmpty}
+              aria-label={`Download ${ariaTarget} (.docx or .txt)`}
+              aria-haspopup="menu"
+              aria-expanded={isDownloadMenuOpen}
+              title="Download .docx or .txt"
+              className={iconActionClass}
+            >
+              <Download size={14} strokeWidth={2} aria-hidden="true" />
+            </button>
+
+            {isDownloadMenuOpen && !isEmpty && (
+              <div
+                role="menu"
+                aria-label={`Download ${title} format`}
+                className="absolute right-0 mt-1.5 z-40 w-52 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#111827] shadow-lg p-1.5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsDownloadMenuOpen(false);
+                    onDownloadDocx();
+                  }}
+                  className="w-full flex items-start gap-2.5 px-2.5 py-2 text-left rounded-md hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors duration-150 cursor-pointer"
+                >
+                  <FileType2
+                    size={15}
+                    strokeWidth={2}
+                    className="mt-0.5 shrink-0 text-[#1D4ED8] dark:text-[#60A5FA]"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-[#0F172A] dark:text-white">
+                      Word Document (.docx)
+                    </span>
+                    <span className="block text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
+                      {docxSubtitle}
+                    </span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsDownloadMenuOpen(false);
+                    onDownloadTxt();
+                  }}
+                  className="w-full flex items-start gap-2.5 px-2.5 py-2 text-left rounded-md hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors duration-150 cursor-pointer"
+                >
+                  <FileText
+                    size={15}
+                    strokeWidth={2}
+                    className="mt-0.5 shrink-0 text-[#475569] dark:text-[#94A3B8]"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-[#0F172A] dark:text-white">
+                      Text File (.txt)
+                    </span>
+                    <span className="block text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      Plain text
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -276,7 +428,13 @@ export const ConverterPanel = memo(function ConverterPanel({
       </div>
 
       {/* Textarea Surface */}
-      <div className={`relative flex-1 flex flex-col min-h-0 ${palette.textareaSurface}`}>
+      <div
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`relative flex-1 flex flex-col min-h-0 ${palette.textareaSurface}`}
+      >
         <textarea
           ref={textareaRef}
           name={textareaName}
@@ -287,7 +445,10 @@ export const ConverterPanel = memo(function ConverterPanel({
           onPaste={onNativePaste}
           onCopy={onNativeCopy}
           onScroll={onScroll}
-          onFocus={() => setIsTextareaFocused(true)}
+          onFocus={() => {
+            setIsTextareaFocused(true);
+            onFocusPane?.();
+          }}
           onBlur={() => setIsTextareaFocused(false)}
           spellCheck={false}
           className={`${activeTextareaFontClass} text-justify flex-1 block w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-0 px-4 sm:px-6 py-4 sm:py-5 bg-transparent text-[#0F172A] dark:text-[#F1F5F9] resize-none border-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.textareaRing} overflow-y-auto ${
@@ -326,6 +487,36 @@ export const ConverterPanel = memo(function ConverterPanel({
             ))}
           </div>
         )}
+
+        {isDraggingFile && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-[#1D4ED8]/60 dark:border-[#60A5FA]/70 bg-white/85 dark:bg-[#0F172A]/85 backdrop-blur-[1px]"
+          >
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              <Upload size={15} strokeWidth={2} />
+              <span>Drop .docx or .txt file into {title}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Subtle Word / Character / Line Count Footer */}
+      <div
+        aria-label={`${title} statistics`}
+        className={`flex items-center justify-between gap-3 px-3.5 sm:px-6 py-1.5 shrink-0 text-[11.5px] font-medium tabular-nums select-none ${palette.footerBar}`}
+      >
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
+          <span>
+            Words: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.words.toLocaleString()}</strong>
+          </span>
+          <span title={`Characters (excluding spaces): ${stats.charsNoSpaces.toLocaleString()}`}>
+            Characters: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.chars.toLocaleString()}</strong>
+          </span>
+          <span>
+            Lines: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.lines.toLocaleString()}</strong>
+          </span>
+        </div>
       </div>
     </section>
   );

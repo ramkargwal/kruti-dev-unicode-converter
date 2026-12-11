@@ -8,6 +8,7 @@ export interface PanelPalette {
   blockedPaste: string;
   textareaSurface: string;
   textareaRing: string;
+  footerBar: string;
 }
 
 export interface ColorThemeConfig {
@@ -70,6 +71,8 @@ const SAGE_PANEL: PanelPalette = {
   textareaSurface:
     'bg-white dark:bg-[#0D1815] focus-within:bg-[#FAFDFA] dark:focus-within:bg-[#0F1E1A]',
   textareaRing: 'focus-visible:ring-[#2E7D5B]/25 dark:focus-visible:ring-[#34D399]/30',
+  footerBar:
+    'bg-[#F5FAF7] dark:bg-[#0B1A14] border-t border-[#D6E7DD] dark:border-[#1B3A30] text-[#3F6355] dark:text-[#9BB8AC]',
 };
 
 const BLUE_PANEL: PanelPalette = {
@@ -84,6 +87,8 @@ const BLUE_PANEL: PanelPalette = {
   textareaSurface:
     'bg-white dark:bg-[#0F172A] focus-within:bg-[#FAFCFF] dark:focus-within:bg-[#111C31]',
   textareaRing: 'focus-visible:ring-[#2563EB]/25 dark:focus-visible:ring-[#60A5FA]/30',
+  footerBar:
+    'bg-[#F6F9FD] dark:bg-[#0B1526] border-t border-[#D8E4F2] dark:border-[#1E324F] text-[#475E7A] dark:text-[#94A3B8]',
 };
 
 const WINE_PANEL: PanelPalette = {
@@ -98,6 +103,8 @@ const WINE_PANEL: PanelPalette = {
   textareaSurface:
     'bg-white dark:bg-[#161118] focus-within:bg-[#FFFCFD] dark:focus-within:bg-[#1D1520]',
   textareaRing: 'focus-visible:ring-[#8C3B5E]/25 dark:focus-visible:ring-[#F472B6]/30',
+  footerBar:
+    'bg-[#FBF6F8] dark:bg-[#130D15] border-t border-[#E6D5DD] dark:border-[#372230] text-[#6E4559] dark:text-[#BDA3B1]',
 };
 
 const OCHRE_PANEL: PanelPalette = {
@@ -112,6 +119,8 @@ const OCHRE_PANEL: PanelPalette = {
   textareaSurface:
     'bg-white dark:bg-[#151410] focus-within:bg-[#FFFEFA] dark:focus-within:bg-[#1B1913]',
   textareaRing: 'focus-visible:ring-[#B8862D]/25 dark:focus-visible:ring-[#FACC15]/30',
+  footerBar:
+    'bg-[#FCF9F2] dark:bg-[#12100C] border-t border-[#E6DBC3] dark:border-[#362E1E] text-[#6B5734] dark:text-[#BFB39A]',
 };
 
 const COLOR_THEMES: Record<ColorThemeId, ColorThemeConfig> = {
