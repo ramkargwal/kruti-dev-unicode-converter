@@ -1,4 +1,4 @@
-import { memo, useState, type KeyboardEvent, type RefObject } from 'react';
+import { memo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import {
   CaseSensitive,
   ChevronDown,
@@ -9,6 +9,7 @@ import {
   WholeWord,
   X,
 } from 'lucide-react';
+import { useExternalInputSync } from '../hooks/useExternalInputSync';
 import type { ColorThemeConfig } from '../utils/themes';
 
 export type FindReplaceTarget = 'unicode' | 'legacy';
@@ -61,6 +62,24 @@ export const FindReplaceBar = memo(function FindReplaceBar({
   onClose,
 }: FindReplaceBarProps) {
   const [useKrutiFontPreview, setUseKrutiFontPreview] = useState(false);
+  const [isFindFocused, setIsFindFocused] = useState(false);
+  const [isReplaceFocused, setIsReplaceFocused] = useState(false);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+
+  const findSync = useExternalInputSync(
+    findInputRef,
+    findQuery,
+    onChangeFind,
+    open && isFindFocused,
+    open,
+  );
+  const replaceSync = useExternalInputSync(
+    replaceInputRef,
+    replaceQuery,
+    onChangeReplace,
+    open && isReplaceFocused,
+    open,
+  );
 
   if (!open) {
     return null;
@@ -163,7 +182,12 @@ export const FindReplaceBar = memo(function FindReplaceBar({
             ref={findInputRef}
             type="text"
             value={findQuery}
-            onChange={(event) => onChangeFind(event.target.value)}
+            onChange={(event) => findSync.emitIfChanged(event.target.value)}
+            onFocus={() => setIsFindFocused(true)}
+            onBlur={() => {
+              findSync.syncFromDom();
+              setIsFindFocused(false);
+            }}
             onKeyDown={handleFindKeyDown}
             placeholder={target === 'unicode' ? 'Find in Unicode...' : 'Find in Kruti Dev...'}
             aria-label="Find text"
@@ -211,9 +235,15 @@ export const FindReplaceBar = memo(function FindReplaceBar({
         {/* Replace Input */}
         <div className="relative flex items-center flex-1 min-w-[155px] max-w-[260px]">
           <input
+            ref={replaceInputRef}
             type="text"
             value={replaceQuery}
-            onChange={(event) => onChangeReplace(event.target.value)}
+            onChange={(event) => replaceSync.emitIfChanged(event.target.value)}
+            onFocus={() => setIsReplaceFocused(true)}
+            onBlur={() => {
+              replaceSync.syncFromDom();
+              setIsReplaceFocused(false);
+            }}
             onKeyDown={handleReplaceKeyDown}
             placeholder="Replace with..."
             aria-label="Replace with text"

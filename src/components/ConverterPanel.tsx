@@ -21,6 +21,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { useExternalInputSync } from '../hooks/useExternalInputSync';
 import type { LegacySegment } from '../utils/converter';
 import { computeTextStats } from '../utils/textStats';
 import type { PanelPalette } from '../utils/themes';
@@ -104,6 +105,12 @@ export const ConverterPanel = memo(function ConverterPanel({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const isEmpty = value.length === 0;
   const stats = useMemo(() => computeTextStats(value), [value]);
+  const { emitIfChanged, syncFromDom } = useExternalInputSync(
+    textareaRef,
+    value,
+    onChange,
+    isTextareaFocused,
+  );
 
   let hasEnglishSegments = false;
   let hasKrutiSegments = false;
@@ -441,7 +448,7 @@ export const ConverterPanel = memo(function ConverterPanel({
           id={textareaId}
           aria-label={title}
           value={value}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => emitIfChanged(event.target.value)}
           onPaste={onNativePaste}
           onCopy={onNativeCopy}
           onScroll={onScroll}
@@ -449,7 +456,10 @@ export const ConverterPanel = memo(function ConverterPanel({
             setIsTextareaFocused(true);
             onFocusPane?.();
           }}
-          onBlur={() => setIsTextareaFocused(false)}
+          onBlur={() => {
+            syncFromDom();
+            setIsTextareaFocused(false);
+          }}
           spellCheck={false}
           className={`${activeTextareaFontClass} text-justify flex-1 block w-full h-full min-h-[320px] sm:min-h-[380px] lg:min-h-0 px-4 sm:px-6 py-4 sm:py-5 bg-transparent text-[#0F172A] dark:text-[#F1F5F9] resize-none border-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${palette.textareaRing} overflow-y-auto ${
             showMixedOverlay ? 'opacity-0' : ''
