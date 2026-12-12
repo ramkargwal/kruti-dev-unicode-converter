@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   Columns2,
+  FolderArchive,
   History,
   Link2,
   Maximize,
@@ -21,6 +22,7 @@ import {
   Undo2,
   Unlink2,
 } from 'lucide-react';
+import { BatchConvertModal } from './components/BatchConvertModal';
 import { ConverterPanel, type PasteButtonState } from './components/ConverterPanel';
 import { FindReplaceBar, type FindReplaceTarget } from './components/FindReplaceBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
@@ -84,6 +86,13 @@ import {
   pickRandomColorTheme,
   type ColorThemeId,
 } from './utils/themes';
+import { type HindiKeyboardMode } from './utils/hindiKeyboard';
+import {
+  cleanupKrutiText,
+  cleanupLegacySegments,
+  cleanupUnicodeText,
+  type CleanupMode,
+} from './utils/textCleanup';
 import {
   clampSplitPercent,
   computeSplitPercentFromPointer,
@@ -331,6 +340,8 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [savedDrafts, setSavedDrafts] = useState<SavedDraft[]>(() => readInitialSavedDrafts());
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [hindiKeyboardMode, setHindiKeyboardMode] = useState<HindiKeyboardMode>('off');
   const [isFindReplaceOpen, setIsFindReplaceOpen] = useState(false);
   const [findTarget, setFindTarget] = useState<FindReplaceTarget>('unicode');
   const [findQuery, setFindQuery] = useState('');
@@ -700,6 +711,9 @@ export default function App() {
   // Keyboard shortcuts: Ctrl+H opens Find & Replace; Escape closes active overlays; Ctrl+Z/Y for Undo/Redo
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isBatchModalOpen) {
+        return;
+      }
       if (event.key === 'Escape') {
         if (isFindReplaceOpen) {
           event.preventDefault();
@@ -754,6 +768,7 @@ export default function App() {
     findTargetText,
     handleRedo,
     handleUndo,
+    isBatchModalOpen,
     isFindReplaceOpen,
     isHistoryOpen,
     isPseudoFullscreen,
@@ -1488,6 +1503,50 @@ export default function App() {
   const handleUnicodeScroll = useCallback(() => handlePaneScroll('unicode'), [handlePaneScroll]);
 
   const handleCloseHistory = useCallback(() => setIsHistoryOpen(false), []);
+  const handleCloseBatchModal = useCallback(() => setIsBatchModalOpen(false), []);
+
+  const handleCleanupUnicode = useCallback(
+    (mode: CleanupMode) => {
+      const current = presentRef.current;
+      const cleaned = cleanupUnicodeText(current.unicodeText, mode);
+      if (cleaned === current.unicodeText) {
+        return;
+      }
+      if (current.legacyText.trim() || current.unicodeText.trim()) {
+        recordDraftToHistory(current);
+      }
+      applyUnicodeInput(cleaned, true);
+    },
+    [applyUnicodeInput, recordDraftToHistory],
+  );
+
+  const handleCleanupLegacy = useCallback(
+    (mode: CleanupMode) => {
+      const current = presentRef.current;
+      if (legacyDisplaySegmentsRef.current) {
+        const cleanedSegments = cleanupLegacySegments(legacyDisplaySegmentsRef.current, mode);
+        const nextLegacy = cleanedSegments.map((seg) => seg.text).join('');
+        if (nextLegacy === current.legacyText) {
+          return;
+        }
+        if (current.legacyText.trim() || current.unicodeText.trim()) {
+          recordDraftToHistory(current);
+        }
+        applyLegacyRichSegments(cleanedSegments);
+        return;
+      }
+
+      const cleaned = cleanupKrutiText(current.legacyText, mode);
+      if (cleaned === current.legacyText) {
+        return;
+      }
+      if (current.legacyText.trim() || current.unicodeText.trim()) {
+        recordDraftToHistory(current);
+      }
+      applyLegacyInput(cleaned, true);
+    },
+    [applyLegacyInput, applyLegacyRichSegments, recordDraftToHistory],
+  );
 
   const handleSaveCurrentDraft = useCallback(() => {
     recordDraftToHistory(presentRef.current);
@@ -1680,6 +1739,17 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setIsBatchModalOpen((prev) => !prev)}
+              aria-label="Batch convert files"
+              aria-expanded={isBatchModalOpen}
+              title="Batch convert (.docx / .txt)"
+              className={isBatchModalOpen ? activeSyncButtonClass : headerIconButtonClass}
+            >
+              <FolderArchive size={15} strokeWidth={2} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsHistoryOpen((prev) => !prev)}
               aria-label="Saved history"
               aria-expanded={isHistoryOpen}
@@ -1851,6 +1921,7 @@ export default function App() {
               onNativePaste={handleLegacyNativePaste}
               onCopy={handleCopyLegacy}
               onNativeCopy={handleLegacyNativeCopy}
+              onCleanup={handleCleanupLegacy}
               onClear={handleClearAll}
               onToggleExpand={handleToggleExpandLegacy}
               onScroll={handleLegacyScroll}
@@ -1912,14 +1983,23 @@ export default function App() {
               onPaste={handleUnicodePaste}
               onNativePaste={handleUnicodeNativePaste}
               onCopy={handleCopyUnicode}
+              onCleanup={handleCleanupUnicode}
               onClear={handleClearAll}
               onToggleExpand={handleToggleExpandUnicode}
               onScroll={handleUnicodeScroll}
               onFocusPane={handleFocusUnicodePane}
+              keyboardMode={hindiKeyboardMode}
+              onChangeKeyboardMode={setHindiKeyboardMode}
             />
           )}
         </form>
       </main>
+
+      <BatchConvertModal
+        open={isBatchModalOpen}
+        theme={activeTheme}
+        onClose={handleCloseBatchModal}
+      />
 
       <HistoryDrawer
         open={isHistoryOpen}

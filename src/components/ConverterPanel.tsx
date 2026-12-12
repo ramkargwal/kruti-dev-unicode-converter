@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type ClipboardEvent,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from 'react';
 import {
@@ -16,13 +17,25 @@ import {
   Download,
   FileText,
   FileType2,
+  HelpCircle,
+  Keyboard,
   Maximize2,
   Minimize2,
+  Sparkles,
   Trash2,
   Upload,
+  WrapText,
 } from 'lucide-react';
 import { useExternalInputSync } from '../hooks/useExternalInputSync';
 import type { LegacySegment } from '../utils/converter';
+import {
+  getActiveLatinWordAtCaret,
+  getPhoneticCandidates,
+  INSCRIPT_REFERENCE_ROWS,
+  mapInScriptKey,
+  type HindiKeyboardMode,
+} from '../utils/hindiKeyboard';
+import type { CleanupMode } from '../utils/textCleanup';
 import { computeTextStats } from '../utils/textStats';
 import type { PanelPalette } from '../utils/themes';
 
@@ -53,6 +66,7 @@ interface ConverterPanelProps {
   onUploadFile: (file: File) => void;
   onDownloadTxt: () => void;
   onDownloadDocx: () => void;
+  onCleanup?: (mode: CleanupMode) => void;
   onPaste: () => void;
   onNativePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   onCopy: () => void;
@@ -61,6 +75,8 @@ interface ConverterPanelProps {
   onToggleExpand: () => void;
   onScroll: () => void;
   onFocusPane?: () => void;
+  keyboardMode?: HindiKeyboardMode;
+  onChangeKeyboardMode?: (mode: HindiKeyboardMode) => void;
 }
 
 export const ConverterPanel = memo(function ConverterPanel({
@@ -88,6 +104,7 @@ export const ConverterPanel = memo(function ConverterPanel({
   onUploadFile,
   onDownloadTxt,
   onDownloadDocx,
+  onCleanup,
   onPaste,
   onNativePaste,
   onCopy,
@@ -96,13 +113,22 @@ export const ConverterPanel = memo(function ConverterPanel({
   onToggleExpand,
   onScroll,
   onFocusPane,
+  keyboardMode = 'off',
+  onChangeKeyboardMode,
 }: ConverterPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
+  const cleanupMenuRef = useRef<HTMLDivElement>(null);
+  const keymapRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
   const [isTextareaFocused, setIsTextareaFocused] = useState(false);
   const [isDownloadMenuOpen, setIsDownloadMenuOpen] = useState(false);
+  const [isCleanupMenuOpen, setIsCleanupMenuOpen] = useState(false);
+  const [isKeymapOpen, setIsKeymapOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [phoneticCaret, setPhoneticCaret] = useState<number | null>(null);
+  const [selectedCandidateIdx, setSelectedCandidateIdx] = useState(0);
+  const [dismissedWordRange, setDismissedWordRange] = useState<string | null>(null);
   const isEmpty = value.length === 0;
   const stats = useMemo(() => computeTextStats(value), [value]);
   const { emitIfChanged, syncFromDom } = useExternalInputSync(
@@ -111,6 +137,30 @@ export const ConverterPanel = memo(function ConverterPanel({
     onChange,
     isTextareaFocused,
   );
+
+  const activeLatinWord = useMemo(() => {
+    if (keyboardMode !== 'phonetic' || phoneticCaret === null) {
+      return null;
+    }
+    const found = getActiveLatinWordAtCaret(value, phoneticCaret);
+    if (!found) {
+      return null;
+    }
+    if (dismissedWordRange === `${found.start}:${found.word}`) {
+      return null;
+    }
+    return found;
+  }, [dismissedWordRange, keyboardMode, phoneticCaret, value]);
+
+  const phoneticCandidates = useMemo(
+    () => (activeLatinWord ? getPhoneticCandidates(activeLatinWord.word) : []),
+    [activeLatinWord],
+  );
+
+  const clampedCandidateIdx =
+    phoneticCandidates.length === 0
+      ? 0
+      : Math.min(selectedCandidateIdx, phoneticCandidates.length - 1);
 
   let hasEnglishSegments = false;
   let hasKrutiSegments = false;
@@ -138,18 +188,27 @@ export const ConverterPanel = memo(function ConverterPanel({
   }, [mixedViewRef, showMixedOverlay, textareaRef]);
 
   useEffect(() => {
-    if (!isDownloadMenuOpen) {
+    if (!isDownloadMenuOpen && !isCleanupMenuOpen && !isKeymapOpen) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
-      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (isDownloadMenuOpen && downloadMenuRef.current && !downloadMenuRef.current.contains(target)) {
         setIsDownloadMenuOpen(false);
+      }
+      if (isCleanupMenuOpen && cleanupMenuRef.current && !cleanupMenuRef.current.contains(target)) {
+        setIsCleanupMenuOpen(false);
+      }
+      if (isKeymapOpen && keymapRef.current && !keymapRef.current.contains(target)) {
+        setIsKeymapOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
         setIsDownloadMenuOpen(false);
+        setIsCleanupMenuOpen(false);
+        setIsKeymapOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -158,13 +217,122 @@ export const ConverterPanel = memo(function ConverterPanel({
       document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [isDownloadMenuOpen]);
+  }, [isCleanupMenuOpen, isDownloadMenuOpen, isKeymapOpen]);
 
   useEffect(() => {
-    if (isEmpty && isDownloadMenuOpen) {
-      setIsDownloadMenuOpen(false);
+    if (isEmpty) {
+      if (isDownloadMenuOpen) setIsDownloadMenuOpen(false);
+      if (isCleanupMenuOpen) setIsCleanupMenuOpen(false);
     }
-  }, [isDownloadMenuOpen, isEmpty]);
+  }, [isCleanupMenuOpen, isDownloadMenuOpen, isEmpty]);
+
+  useEffect(() => {
+    if (keyboardMode !== 'inscript' && isKeymapOpen) {
+      setIsKeymapOpen(false);
+    }
+    if (keyboardMode !== 'phonetic') {
+      setPhoneticCaret(null);
+      setDismissedWordRange(null);
+    }
+  }, [isKeymapOpen, keyboardMode]);
+
+  const commitPhoneticCandidate = (
+    replacement: string,
+    trailingChar = '',
+  ) => {
+    if (!activeLatinWord) {
+      return;
+    }
+    const nextText =
+      value.slice(0, activeLatinWord.start) +
+      replacement +
+      trailingChar +
+      value.slice(activeLatinWord.end);
+    const nextCaret = activeLatinWord.start + replacement.length + trailingChar.length;
+    emitIfChanged(nextText);
+    setPhoneticCaret(nextCaret);
+    setSelectedCandidateIdx(0);
+    setDismissedWordRange(null);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    if (keyboardMode === 'inscript') {
+      const mapped = mapInScriptKey(event.key);
+      if (mapped !== null) {
+        event.preventDefault();
+        const textarea = event.currentTarget;
+        const start = textarea.selectionStart ?? value.length;
+        const end = textarea.selectionEnd ?? value.length;
+        const nextText = value.slice(0, start) + mapped + value.slice(end);
+        const nextCaret = start + mapped.length;
+        emitIfChanged(nextText);
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+          }
+        });
+      }
+      return;
+    }
+
+    if (keyboardMode === 'phonetic' && activeLatinWord && phoneticCandidates.length > 0) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissedWordRange(`${activeLatinWord.start}:${activeLatinWord.word}`);
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'Tab') {
+        event.preventDefault();
+        setSelectedCandidateIdx((prev) => (prev + 1) % phoneticCandidates.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setSelectedCandidateIdx(
+          (prev) => (prev - 1 + phoneticCandidates.length) % phoneticCandidates.length,
+        );
+        return;
+      }
+      if (event.key >= '1' && event.key <= '4') {
+        const idx = Number(event.key) - 1;
+        if (idx < phoneticCandidates.length) {
+          event.preventDefault();
+          commitPhoneticCandidate(phoneticCandidates[idx], ' ');
+        }
+        return;
+      }
+      if (
+        event.key === ' ' ||
+        event.key === 'Enter' ||
+        event.key === ',' ||
+        event.key === '.' ||
+        event.key === '?' ||
+        event.key === '!' ||
+        event.key === ';'
+      ) {
+        event.preventDefault();
+        const chosen = phoneticCandidates[clampedCandidateIdx] ?? activeLatinWord.word;
+        const trailing =
+          event.key === 'Enter'
+            ? '\n'
+            : event.key === '.'
+              ? '।'
+              : event.key;
+        commitPhoneticCandidate(chosen, trailing);
+      }
+    }
+  };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -340,6 +508,81 @@ export const ConverterPanel = memo(function ConverterPanel({
             )}
           </div>
 
+          {onCleanup && (
+            <div ref={cleanupMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsCleanupMenuOpen((prev) => !prev)}
+                disabled={isEmpty}
+                aria-label={`Clean up ${ariaTarget}`}
+                aria-haspopup="menu"
+                aria-expanded={isCleanupMenuOpen}
+                title="Clean up extra spaces or broken lines"
+                className={iconActionClass}
+              >
+                <Sparkles size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
+
+              {isCleanupMenuOpen && !isEmpty && (
+                <div
+                  role="menu"
+                  aria-label={`Clean up ${title}`}
+                  className="absolute right-0 mt-1.5 z-40 w-56 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#111827] shadow-lg p-1.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsCleanupMenuOpen(false);
+                      onCleanup('spaces');
+                    }}
+                    className="w-full flex items-start gap-2.5 px-2.5 py-2 text-left rounded-md hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors duration-150 cursor-pointer"
+                  >
+                    <Sparkles
+                      size={15}
+                      strokeWidth={2}
+                      className="mt-0.5 shrink-0 text-[#0F766E] dark:text-[#5EEAD4]"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-[#0F172A] dark:text-white">
+                        Clean Extra Spaces
+                      </span>
+                      <span className="block text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        Fix double spaces &amp; blank lines
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsCleanupMenuOpen(false);
+                      onCleanup('broken-lines');
+                    }}
+                    className="w-full flex items-start gap-2.5 px-2.5 py-2 text-left rounded-md hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors duration-150 cursor-pointer"
+                  >
+                    <WrapText
+                      size={15}
+                      strokeWidth={2}
+                      className="mt-0.5 shrink-0 text-[#1D4ED8] dark:text-[#60A5FA]"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-[#0F172A] dark:text-white">
+                        Fix Broken Lines (PDF)
+                      </span>
+                      <span className="block text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        Join mid-sentence wraps safely
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onPaste}
@@ -448,7 +691,19 @@ export const ConverterPanel = memo(function ConverterPanel({
           id={textareaId}
           aria-label={title}
           value={value}
-          onChange={(event) => emitIfChanged(event.target.value)}
+          onChange={(event) => {
+            emitIfChanged(event.target.value);
+            if (keyboardMode === 'phonetic') {
+              setPhoneticCaret(event.target.selectionStart ?? event.target.value.length);
+              setSelectedCandidateIdx(0);
+            }
+          }}
+          onKeyDown={handleTextareaKeyDown}
+          onSelect={(event) => {
+            if (keyboardMode === 'phonetic') {
+              setPhoneticCaret(event.currentTarget.selectionStart ?? null);
+            }
+          }}
           onPaste={onNativePaste}
           onCopy={onNativeCopy}
           onScroll={onScroll}
@@ -511,22 +766,170 @@ export const ConverterPanel = memo(function ConverterPanel({
         )}
       </div>
 
-      {/* Subtle Word / Character / Line Count Footer */}
+      {/* Phonetic Hindi Candidate Strip */}
+      {keyboardMode === 'phonetic' && activeLatinWord && phoneticCandidates.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="Hindi phonetic suggestions"
+          className={`flex flex-wrap items-center gap-1.5 px-3.5 sm:px-6 py-1.5 shrink-0 border-t border-black/5 dark:border-white/10 ${palette.footerBar}`}
+        >
+          <span className="text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8] mr-0.5">
+            {activeLatinWord.word} →
+          </span>
+          {phoneticCandidates.map((candidate, idx) => {
+            const isSelected = idx === clampedCandidateIdx;
+            return (
+              <button
+                key={candidate}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  commitPhoneticCandidate(candidate, ' ');
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-devanagari transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A] font-semibold'
+                    : 'bg-white/90 dark:bg-white/10 text-[#0F172A] dark:text-[#F1F5F9] hover:bg-white dark:hover:bg-white/20 border border-black/10 dark:border-white/10'
+                }`}
+              >
+                <span className="text-[10px] opacity-70 font-sans">{idx + 1}.</span>
+                <span>{candidate}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              setDismissedWordRange(`${activeLatinWord.start}:${activeLatinWord.word}`);
+            }}
+            className="ml-auto text-[11px] text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
+          >
+            Esc: keep &ldquo;{activeLatinWord.word}&rdquo;
+          </button>
+        </div>
+      )}
+
+      {/* Subtle Word / Character / Line Count Footer + Optional Hindi Keyboard Switcher */}
       <div
         aria-label={`${title} statistics`}
-        className={`flex items-center justify-between gap-3 px-3.5 sm:px-6 py-1.5 shrink-0 text-[11.5px] font-medium tabular-nums select-none ${palette.footerBar}`}
+        className={`flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-1.5 shrink-0 text-[11.5px] font-medium tabular-nums select-none ${palette.footerBar}`}
       >
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
           <span>
-            Words: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.words.toLocaleString()}</strong>
+            Words:{' '}
+            <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              {stats.words.toLocaleString()}
+            </strong>
           </span>
           <span title={`Characters (excluding spaces): ${stats.charsNoSpaces.toLocaleString()}`}>
-            Characters: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.chars.toLocaleString()}</strong>
+            Characters:{' '}
+            <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              {stats.chars.toLocaleString()}
+            </strong>
           </span>
           <span>
-            Lines: <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stats.lines.toLocaleString()}</strong>
+            Lines:{' '}
+            <strong className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              {stats.lines.toLocaleString()}
+            </strong>
           </span>
         </div>
+
+        {onChangeKeyboardMode && (
+          <div ref={keymapRef} className="relative flex items-center gap-1.5">
+            <Keyboard size={13} strokeWidth={2} className="opacity-75 shrink-0" aria-hidden="true" />
+            <div
+              role="group"
+              aria-label="Offline Hindi typing keyboard"
+              className="inline-flex items-center rounded-md border border-black/10 dark:border-white/15 bg-white/70 dark:bg-black/25 p-0.5"
+            >
+              {(
+                [
+                  { id: 'off', label: 'Off' },
+                  { id: 'phonetic', label: 'Phonetic' },
+                  { id: 'inscript', label: 'InScript' },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => {
+                    onChangeKeyboardMode(option.id);
+                    textareaRef.current?.focus();
+                  }}
+                  aria-pressed={keyboardMode === option.id}
+                  title={
+                    option.id === 'phonetic'
+                      ? 'Type Hinglish (e.g. namaste + Space -> नमस्ते)'
+                      : option.id === 'inscript'
+                        ? 'Standard Hindi InScript keyboard'
+                        : 'Use default system keyboard / extensions'
+                  }
+                  className={`px-1.5 py-0.5 text-[11px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    keyboardMode === option.id
+                      ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#0F172A]'
+                      : 'hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            {keyboardMode === 'inscript' && (
+              <button
+                type="button"
+                onClick={() => setIsKeymapOpen((prev) => !prev)}
+                aria-label="Show InScript keyboard layout"
+                aria-expanded={isKeymapOpen}
+                title="InScript keymap guide"
+                className="inline-flex items-center justify-center w-6 h-6 rounded hover:bg-black/10 dark:hover:bg-white/15 cursor-pointer"
+              >
+                <HelpCircle size={13} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+
+            {isKeymapOpen && keyboardMode === 'inscript' && (
+              <div
+                role="dialog"
+                aria-label="InScript Hindi keyboard reference"
+                className="absolute right-0 bottom-8 z-40 w-[300px] sm:w-[340px] rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#111827] shadow-xl p-3 text-[#0F172A] dark:text-[#F1F5F9]"
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold">InScript Hindi Keymap</span>
+                  <span className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                    d = हलंत (्)
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {INSCRIPT_REFERENCE_ROWS.map((row) => (
+                    <div key={row.group}>
+                      <p className="text-[10px] font-semibold text-[#64748B] dark:text-[#94A3B8] mb-1">
+                        {row.group}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {row.items.map((item) => (
+                          <span
+                            key={item.key}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1E293B] text-[11px]"
+                          >
+                            <kbd className="font-mono text-[10px] text-[#475569] dark:text-[#94A3B8]">
+                              {item.key}
+                            </kbd>
+                            <span className="font-devanagari font-semibold">{item.char}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
